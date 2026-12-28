@@ -1,0 +1,1760 @@
+<!doctype html>
+<html lang="zh-Hant"><head><script data-bard-client-injected="true">
+  document.addEventListener('input', (event) => {
+    if (event.target && (event.target.isContentEditable || event.target.hasAttribute('contenteditable'))) {
+      const clonedDoc = document.cloneNode(true);
+      const injectedScripts = clonedDoc.querySelectorAll('[data-bard-client-injected="true"]');
+      injectedScripts.forEach(el => el.remove());
+      window.parent.postMessage({
+        type: 'inlineEdit',
+        html: '<!DOCTYPE html>\n' + clonedDoc.documentElement.outerHTML
+      }, '*');
+    }
+  });
+</script><script data-bard-client-injected="true">(function(){'use strict';window.addEventListener("message",a=>{a.data&&a.data.type==="SUPPLEMENTAL_DATA_UPDATE"&&window.dispatchEvent(new CustomEvent("supplementaldataupdate",{detail:a.data.data}))});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const SCROLL_KEYS = new Set([
+    'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+    ' ', 'Spacebar', 'PageUp', 'PageDown', 'Home', 'End',
+  ]);
+  const HORIZONTAL_KEYS = new Set(['ArrowLeft', 'ArrowRight']);
+
+  function isTextEntryTarget(target) {
+    if (!target) return false;
+    const tagName = target.tagName;
+    return tagName === 'INPUT' || tagName === 'TEXTAREA' ||
+        tagName === 'SELECT' || target.isContentEditable === true;
+  }
+
+  // An element absorbs the key only if it both overflows on the axis being
+  // scrolled and is configured to scroll on that axis. The cheap dimension
+  // test runs first because getComputedStyle forces a style recalc, and this
+  // runs on every keypress. Each axis is read from its own longhand: the
+  // 'overflow' shorthand serializes as two values when the axes differ, which
+  // is the common 'overflow-x: hidden; overflow-y: auto' pane.
+  function canScroll(node, horizontal) {
+    const overflows = horizontal ? node.scrollWidth > node.clientWidth
+                                 : node.scrollHeight > node.clientHeight;
+    if (!overflows) return false;
+    const style = window.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    return overflow === 'auto' || overflow === 'scroll';
+  }
+
+  // Walks up from the event target so nested scrollers keep their behavior.
+  // <body> is included because pages that pin the root height make it the
+  // scroll container.
+  function hasScrollableAncestor(target, horizontal) {
+    let node = target;
+    while (node && node !== document.documentElement) {
+      if (canScroll(node, horizontal)) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function rootCanScroll(horizontal) {
+    const scroller = document.scrollingElement || document.documentElement;
+    if (!scroller) return false;
+    // Tolerate a pixel of rounding so subpixel layouts do not look scrollable.
+    return horizontal ? scroller.scrollWidth > window.innerWidth + 1
+                      : scroller.scrollHeight > window.innerHeight + 1;
+  }
+
+  window.addEventListener('keydown', function(event) {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    if (event.defaultPrevented) return;
+    // Alt and Meta turn arrows into browser history navigation, and Ctrl is
+    // reserved for shortcuts, so none of them are scroll intent.
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+    const target = event.target;
+    if (isTextEntryTarget(target)) return;
+
+    // Anything that can still absorb the scroll gets to keep it.
+    const horizontal = HORIZONTAL_KEYS.has(event.key);
+    if (rootCanScroll(horizontal)) return;
+    if (hasScrollableAncestor(target, horizontal)) return;
+
+    event.preventDefault();
+  }, {capture: true, passive: false});
+})();</script><script data-bard-client-injected="true">
+let realOriginalGetUserMedia = null;
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+  realOriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+}
+
+(function() {
+  if (navigator.mediaDevices && navigator.mediaDevices.__proto__) {
+    try {
+      Object.defineProperty(navigator.mediaDevices.__proto__, 'getUserMedia', {
+        get: function() {
+          return undefined; // Or throw an error
+        },
+        configurable: false
+      });
+    } catch (error) {
+      console.error("Error defining prototype getter:", error);
+    }
+  }
+})();
+
+(function() {
+  const pendingMediaResolvers = {};
+  let nextMediaPromiseId = 0;
+
+  function requestMediaPermissions(constraints) {
+    const mediaPromiseId = nextMediaPromiseId++;
+    const promise = new Promise((resolve, reject) => {
+      pendingMediaResolvers[mediaPromiseId] = (granted) => {
+        delete pendingMediaResolvers[mediaPromiseId];
+        resolve(granted);
+      };
+    });
+
+    window.parent.postMessage({
+      type: 'requestMediaPermission',
+      constraints: constraints,
+      promiseId: mediaPromiseId,
+    }, '*');
+
+    return promise;
+  }
+
+  let originalGetUserMedia = realOriginalGetUserMedia;
+
+  function interceptGetUserMedia() {
+    if (navigator.mediaDevices) {
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: function(constraints) {
+          return requestMediaPermissions(constraints).then((granted) => {
+            if (granted) {
+              if (originalGetUserMedia) {
+                return originalGetUserMedia(constraints);
+              } else {
+                throw new Error("Original getUserMedia not available.");
+              }
+            } else {
+              throw new DOMException('Permission denied', 'NotAllowedError');
+            }
+          });
+        },
+        writable: false,
+        configurable: false
+      });
+    }
+  }
+
+  interceptGetUserMedia();
+
+  const observer = new MutationObserver(function(mutationsList, observer) {
+    for (const mutation of mutationsList) {
+      if (mutation.type === 'reconfigured' && mutation.name === 'getUserMedia' && mutation.object === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'attributes' && mutation.attributeName === 'getUserMedia' && mutation.target === navigator.mediaDevices) {
+        interceptGetUserMedia();
+      } else if (mutation.type === 'childList' && mutation.addedNodes) {
+        mutation.addedNodes.forEach(node => {
+          if (node === navigator.mediaDevices) {
+            interceptGetUserMedia();
+          }
+        });
+      }
+    }
+  });
+
+  function interceptSpeechRecognition() {
+    if (!window.SpeechRecognition && !window.webkitSpeechRecognition) {
+      return;
+    }
+
+    const OriginalSpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+    const SpeechRecognitionWrapper = function(...args) {
+      const recognizer = new OriginalSpeechRecognition(...args);
+      const originalStart = recognizer.start.bind(recognizer);
+
+      recognizer.start = function() {
+        requestMediaPermissions({ audio: true }).then(granted => {
+          if (granted) {
+            originalStart();
+          } else {
+            const errorEvent = new SpeechRecognitionErrorEvent('error');
+            errorEvent.error = 'not-allowed'; // This is the standard error for permission denial.
+            recognizer.dispatchEvent(errorEvent);
+          }
+        });
+      };
+
+      return recognizer;
+    };
+
+    SpeechRecognitionWrapper.prototype = OriginalSpeechRecognition.prototype;
+    SpeechRecognitionWrapper.prototype.constructor = SpeechRecognitionWrapper;
+
+    if (window.SpeechRecognition) {
+      window.SpeechRecognition = SpeechRecognitionWrapper;
+    }
+    if (window.webkitSpeechRecognition) {
+      window.webkitSpeechRecognition = SpeechRecognitionWrapper;
+    }
+  }
+
+  interceptSpeechRecognition();
+
+  window.addEventListener('message', function(event) {
+    if (event.data) {
+      if (event.data.type === 'resolveMediaPermission') {
+        const { promiseId, granted } = event.data;
+        if (pendingMediaResolvers[promiseId]) {
+          pendingMediaResolvers[promiseId](granted);
+        }
+      }
+    }
+  });
+
+})();</script><script ws-interception-config="{&quot;parentOrigin&quot;:&quot;https://gemini.google.com&quot;,&quot;proxiedDomains&quot;:[]}" data-bard-client-injected="true">(function(){'use strict';var u=typeof Object.defineProperties=="function"?Object.defineProperty:function(b,d,e){if(b==Array.prototype||b==Object.prototype)return b;b[d]=e.value;return b};function v(b){b=["object"==typeof globalThis&&globalThis,b,"object"==typeof window&&window,"object"==typeof self&&self,"object"==typeof global&&global];for(var d=0;d<b.length;++d){var e=b[d];if(e&&e.Math==Math)return e}throw Error("Cannot find global object");}var w=v(this);
+function y(b,d){if(d)a:{var e=w;b=b.split(".");for(var h=0;h<b.length-1;h++){var k=b[h];if(!(k in e))break a;e=e[k]}b=b[b.length-1];h=e[b];d=d(h);d!=h&&d!=null&&u(e,b,{configurable:!0,writable:!0,value:d})}}function z(b){function d(h){return b.next(h)}function e(h){return b.throw(h)}return new Promise(function(h,k){function m(n){n.done?h(n.value):Promise.resolve(n.value).then(d,e).then(m,k)}m(b.next())})}y("globalThis",function(b){return b||w});/*
+
+ Copyright The Closure Library Authors.
+ SPDX-License-Identifier: Apache-2.0
+*/
+function A(b,d){function e(){}e.prototype=d.prototype;b.i=d.prototype;b.prototype=new e;b.prototype.constructor=b;b.h=function(h,k,m){for(var n=Array(arguments.length-2),p=2;p<arguments.length;p++)n[p-2]=arguments[p];return d.prototype[k].apply(h,n)}};function B(b,d,e="*"){function h(a){if(typeof a==="string")return F.encode(a).buffer;if(a instanceof ArrayBuffer)return a.slice(0);if(ArrayBuffer.isView(a))return a.buffer.slice(a.byteOffset,a.byteOffset+a.byteLength);throw Error("Invalid data type");}function k(a){a=h(a);var f={type:"send",data:new Uint8Array(a)},g;(g=r)==null||g.postMessage(f,[a])}function m(){if(!r)throw Error("Data port not captured yet.");r.onmessage=a=>{if(a.data.type==="message"){a=new MessageEvent("message",{data:G.decode(a.data.data)});
+let f;(f=c.onmessage)==null||f.call(c,a);c.dispatchEvent(a)}}}function n(){if(!t)throw Error("Control port not captured yet.");t.onmessage=a=>{switch(a.data.type){case "open":l=1;var f=new Event("open"),g;(g=c.onopen)==null||g.call(c,f);c.dispatchEvent(f);q.forEach(H=>{k(H)});q=[];break;case "close":g=a.data;l=3;g=new CloseEvent("close",{code:g.code,reason:g.reason,wasClean:g.wasClean});(f=c.onclose)==null||f.call(c,g);c.dispatchEvent(g);break;case "error":l=3;f=new Event("error");let x;(x=c.onerror)==
+null||x.call(c,f);c.dispatchEvent(f)}}}function p(a){return z(function*(){var f=new MessageChannel;t=f.port1;var g=new MessageChannel;r=g.port1;n();m();window.parent.postMessage({type:"websocket_open",portOrdering:["control","data"],url:b,protocols:a||[],connectionId:I},e,[f.port2,g.port2])}())}var c=Reflect.construct(EventTarget,[],new.target);c.CONNECTING=0;c.OPEN=1;c.CLOSING=2;c.CLOSED=3;c.url=b;c.binaryType="arraybuffer";c.protocol="";c.extensions="";var l=0,t=null,r=null,q=[],F=new TextEncoder,
+G=new TextDecoder;c.onopen=null;c.onmessage=null;c.onclose=null;c.onerror=null;Object.defineProperty(c,"readyState",{get:()=>l,enumerable:!0,configurable:!0});Object.defineProperty(c,"bufferedAmount",{get:()=>{var a=0;q.forEach(f=>{a+=typeof f==="string"?f.length:f.byteLength});return a},enumerable:!0,configurable:!0});var I=function(){var a;return((a=globalThis.crypto)==null?0:a.randomUUID)?globalThis.crypto.randomUUID():"xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g,f=>{var g=Math.random()*
+16|0;return(f==="x"?g:g&3|8).toString(16)})}();c.send=a=>{if(l===1)a instanceof Blob?a.arrayBuffer().then(f=>{k(f)}):k(a);else if(l===0)if(typeof a==="string")q.push(a);else if(a instanceof ArrayBuffer||ArrayBuffer.isView(a))q.push(h(a));else throw Error("Sending Blob is not supported before the connection is open.");else console.debug("WebSocket send called in CLOSING or CLOSED state; ignored.")};c.close=(a=1E3,f="")=>{if(l!==2&&l!==3){l=2;a={type:"close",code:a,reason:f,wasClean:a===1E3};var g;
+(g=t)==null||g.postMessage(a)}};Promise.resolve().then(()=>p(d));return c}A(B,EventTarget);var C=document.currentScript,D=C==null?void 0:C.getAttribute("ws-interception-config");if(!D)throw Error("WebSocket Interceptor: Missing ws-interception-config attribute in the script tag.");var E=JSON.parse(D);if(!E.parentOrigin||typeof E.parentOrigin!=="string")throw Error("WebSocket Interceptor: Invalid parentOrigin in ws-interception-config");
+(function(b){var d=Object.getOwnPropertyDescriptor(window,"WebSocket");if(!d||d.writable||d.configurable)d=Object.assign(function(e,h){try{let k=(new URL(e)).hostname;if(b.proxiedDomains.some(m=>k===m||k.endsWith(`.${m}`)))return new B(e,h,b.parentOrigin)}catch(k){throw window.parent.postMessage({type:"websocket_blocked",url:e,reason:"blocked_invalid_url"},b.parentOrigin),new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");}window.parent.postMessage({type:"websocket_blocked",
+url:e,reason:"blocked_domain_not_allowlisted"},b.parentOrigin);throw new DOMException(`WebSocket connection to '${e}' is not allowed in Canvas.`,"SecurityError");},{CONNECTING:0,OPEN:1,CLOSING:2,CLOSED:3}),Object.defineProperty(window,"WebSocket",{value:d,writable:!1,configurable:!1})})({proxiedDomains:E.proxiedDomains||[],parentOrigin:E.parentOrigin});}).call(this);
+</script><script data-bard-client-injected="true">((function(modelInformation) {
+  const originalFetch = window.fetch;
+  // TODO: b/421908508 - Move these out of the script and match all generative AI model calls.
+  let googleLlmBaseApiUrls = [
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':streamGenerateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.textModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageEditModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.imageTransformModelName + ':generateContent',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predict',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.videoModelName + ':predictLongRunning',
+    'https://generativelanguage.googleapis.com/v1beta/models/' + modelInformation.ttsModelName + ':generateContent',
+  ];
+  modelInformation.deprecatedTextModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+    );
+  });
+  modelInformation.deprecatedImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predict',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':predictLongRunning',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedGenerateImageModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+  modelInformation.deprecatedImageTransformModelNames.forEach((modelName) => {
+    googleLlmBaseApiUrls.push(
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/' + modelName + ':streamGenerateContent',
+    );
+  });
+
+  const pendingFetchResolvers = {};
+  let nextPromiseId = 0;
+
+  function handleStringInput(input, optionsArgument) {
+    const actualUrl = input;
+    const fetchCallArgs = [actualUrl, optionsArgument];
+    const effectiveOptions = optionsArgument || {};
+    const bodyForApiKeyCheck = effectiveOptions.body;
+    const bodyForPostMessage = effectiveOptions.body;
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  function handleRequestInput(input, optionsArgument) {
+    const actualUrl = input.url;
+    const fetchCallArgs = [input, optionsArgument];
+    const effectiveOptions = { method: input.method, headers: new Headers(input.headers) };
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (optionsArgument) {
+      if (optionsArgument.method) effectiveOptions.method = optionsArgument.method;
+      if (optionsArgument.headers) effectiveOptions.headers = new Headers(optionsArgument.headers);
+      if ('body' in optionsArgument) {
+        bodyForApiKeyCheck = optionsArgument.body;
+        bodyForPostMessage = optionsArgument.body;
+      } else {
+        bodyForApiKeyCheck = undefined;
+        bodyForPostMessage = input.body;
+      }
+    } else {
+      bodyForApiKeyCheck = undefined;
+      bodyForPostMessage = input.body;
+    }
+    return { actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage };
+  }
+
+  window.fetch = function(input, optionsArgument) {
+    let actualUrl;
+    let fetchCallArgs;
+    let effectiveOptions = {};
+    let bodyForApiKeyCheck;
+    let bodyForPostMessage;
+
+    if (typeof input === 'string') {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleStringInput(input, optionsArgument));
+    } else if (input instanceof Request) {
+      ({actualUrl, fetchCallArgs, effectiveOptions, bodyForApiKeyCheck, bodyForPostMessage} = handleRequestInput(input, optionsArgument));
+    } else {
+      return originalFetch.apply(window, [input, optionsArgument]);
+    }
+
+    effectiveOptions.method = effectiveOptions.method || 'GET';
+    if (!effectiveOptions.headers) {
+      effectiveOptions.headers = new Headers();
+    }
+
+
+    if (typeof actualUrl === 'string' && googleLlmBaseApiUrls.some((url) => actualUrl.startsWith(url))) {
+      let apiKeyIsNull = true;
+
+      const regex = new RegExp("models/([^:]+)");
+      const modelNameMatch = actualUrl.match(regex);
+      const modelName = modelNameMatch ? modelNameMatch[1] : 'unspecified';
+
+
+      try {
+        const urlObject = new URL(actualUrl);  // Use URL object for robust parsing
+        const apiKeyParam = urlObject.searchParams.get('key');
+        if (apiKeyParam) {
+          apiKeyIsNull = false;
+        }
+      } catch (e) {
+        // Continue checks even if URL parsing fails
+      }
+
+      if (apiKeyIsNull && effectiveOptions.headers) {
+        const h = new Headers(effectiveOptions.headers);
+        const apiKeyHeaderValue = h.get('X-API-Key') || h.get('x-api-key');
+        if (apiKeyHeaderValue) {
+          apiKeyIsNull = false;
+          return originalFetch.apply(window, fetchCallArgs);
+        }
+      }
+
+      if (apiKeyIsNull && effectiveOptions.method && ['POST', 'PUT', 'PATCH'].includes(effectiveOptions.method.toUpperCase()) && typeof bodyForApiKeyCheck === 'string') {
+        try {
+          const bodyData = JSON.parse(bodyForApiKeyCheck);
+          if (bodyData && bodyData.apiKey) {
+            apiKeyIsNull = false;
+            return originalFetch.apply(window, fetchCallArgs);
+          }
+        } catch (e) {
+          // Ignore JSON parsing errors
+        }
+      }
+
+      if(apiKeyIsNull) {
+        const promiseId = nextPromiseId++;
+        const promise = new Promise((resolve) => {
+          pendingFetchResolvers[promiseId] = (resolvedResponse) => {
+            delete pendingFetchResolvers[promiseId];
+            resolve(resolvedResponse);
+          };
+        });
+
+        let serializedBodyForPostMessage;
+        if (typeof bodyForPostMessage === 'string' || bodyForPostMessage == null) {
+            serializedBodyForPostMessage = bodyForPostMessage;
+        } else if (bodyForPostMessage instanceof ReadableStream) {
+            serializedBodyForPostMessage = null;
+        } else {
+            try {
+                serializedBodyForPostMessage = JSON.stringify(bodyForPostMessage);
+            } catch (e) {
+                serializedBodyForPostMessage = null;
+            }
+        }
+
+        const messageOptions = {
+            method: effectiveOptions.method,
+            headers: Object.fromEntries(new Headers(effectiveOptions.headers).entries()),
+            body: serializedBodyForPostMessage
+        };
+
+        window.parent.postMessage({
+          type: 'requestFetch',
+          url: actualUrl,
+          modelName: modelName,
+          options: messageOptions,
+          promiseId: promiseId,
+        }, '*');
+
+        return promise;
+      }
+      return originalFetch.apply(window, fetchCallArgs);
+    }
+    return originalFetch.apply(window, fetchCallArgs);
+  };
+
+  window.addEventListener('message', function(event) {
+    if (event.data && event.data.type === 'resolveFetch') {
+      const { promiseId, response } = event.data;
+      if (pendingFetchResolvers[promiseId]) {
+        try {
+          const reconstructedResponse = new Response(response.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: new Headers(response.headers),
+          });
+          pendingFetchResolvers[promiseId](reconstructedResponse);
+        } catch (error) {
+          pendingFetchResolvers[promiseId](new Response(null, { status: 500, statusText: "Interceptor Response Reconstruction Error" }));
+        }
+      }
+    }
+  });
+
+}))({"textModelName":"gemini-3.5-flash-lite","imageModelName":"imagen-4.0-generate-001","imageEditModelName":"gemini-3.1-flash-image","imageTransformModelName":"gemini-3-pro-image","videoModelName":"veo-2.0-generate-001","ttsModelName":"gemini-2.5-flash-preview-tts","deprecatedTextModelNames":["gemini-2.0-flash","gemini-2.5-flash","gemini-2.5-flash-preview-04-17","gemini-2.5-flash-preview-05-20","gemini-2.5-flash-preview-09-2025","gemini-3-flash-preview","gemini-3.8-flash"],"deprecatedImageModelNames":["imagen-3.0-generate-001","imagen-3.0-generate-002"],"deprecatedGenerateImageModelNames":["gemini-2.5-flash-image-preview","gemini-2.5-flash-image","gemini-3.1-flash-image-preview"],"deprecatedImageTransformModelNames":["gemini-3-pro-image-preview-11-2025"]})</script><script data-bard-client-injected="true">(function() {
+  const OVERLAY_SELECTOR =
+    'dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"]';
+
+  function isVisibleOverlay(element) {
+    if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+      return false;
+    }
+    if (window.getComputedStyle(element).visibility === 'hidden') {
+      return false;
+    }
+    for (let cur = element; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasOpenOverlay() {
+    const candidates = document.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < candidates.length; i++) {
+      if (isVisibleOverlay(candidates[i])) {
+        return true;
+      }
+    }
+    try {
+      if (document.querySelector('[popover]:popover-open')) {
+        return true;
+      }
+    } catch (e) {
+      // Ignore engines that do not support :popover-open.
+    }
+    return false;
+  }
+
+  function isNonEmptySearchInput(target) {
+    return (
+      Boolean(target) &&
+      target.tagName === 'INPUT' &&
+      typeof target.type === 'string' &&
+      target.type.toLowerCase() === 'search' &&
+      typeof target.value === 'string' &&
+      target.value.length > 0
+    );
+  }
+
+  function shouldIgnoreEscape(event) {
+    return (
+      event.key !== 'Escape' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      event.keyCode === 229 ||
+      isNonEmptySearchInput(event.target)
+    );
+  }
+
+  let shouldIgnoreCaptureState = false;
+
+  window.addEventListener(
+    'keydown',
+    function(event) {
+      if (event.key === 'Escape') {
+        shouldIgnoreCaptureState =
+          hasOpenOverlay() || isNonEmptySearchInput(event.target);
+      }
+    },
+    {capture: true},
+  );
+
+  window.addEventListener('keydown', function(event) {
+    if (
+      shouldIgnoreEscape(event) ||
+      event.defaultPrevented ||
+      shouldIgnoreCaptureState
+    ) {
+      return;
+    }
+    const wasBlockedOnCapture = shouldIgnoreCaptureState;
+    queueMicrotask(function() {
+      if (event.defaultPrevented || wasBlockedOnCapture) {
+        return;
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({'type': 'escapeKey'}, '*');
+      }
+    });
+  });
+})();</script><script data-bard-client-injected="true">(function() {
+  function normalizeSlug(str) {
+    try {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^p{L}p{N}s_-]/gu, '')
+        .replace(/s+/g, '-');
+    } catch (e) {
+      return str
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9s_-]/g, '')
+        .replace(/s+/g, '-');
+    }
+  }
+
+  function findTargetElement(hash) {
+    if (!hash || hash === '#') {
+      return null;
+    }
+    const rawId = hash.startsWith('#') ? hash.slice(1) : hash;
+    let decodedId = rawId;
+    try {
+      decodedId = decodeURIComponent(rawId);
+    } catch (e) {
+      // Ignore URI malformed errors.
+    }
+
+    // 1. Direct ID match (raw and decoded).
+    let target = document.getElementById(rawId) || document.getElementById(decodedId);
+    if (target) {
+      return target;
+    }
+
+    // 2. Name attribute match (<a name="...">).
+    try {
+      if (typeof CSS !== 'undefined' && CSS.escape) {
+        target =
+          document.querySelector('[name="' + CSS.escape(rawId) + '"]') ||
+          document.querySelector('[name="' + CSS.escape(decodedId) + '"]');
+      } else {
+        const namedElements = document.getElementsByName(rawId);
+        if (namedElements && namedElements.length > 0) {
+          return namedElements[0];
+        }
+      }
+    } catch (e) {
+      // Ignore querySelector syntax errors.
+    }
+    if (target) {
+      return target;
+    }
+
+    // 3. Match heading text by slug (for Markdown TOCs where headings lack explicit IDs).
+    const targetSlug = normalizeSlug(decodedId);
+    if (targetSlug) {
+      for (const heading of document.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+        if (normalizeSlug(heading.textContent || '') === targetSlug) {
+          return heading;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  document.addEventListener('click', function(event) {
+    const target = event.target;
+    const anchor = target && typeof target.closest === 'function' ? target.closest('a') : null;
+    if (!anchor) {
+      return;
+    }
+
+    const href = anchor.getAttribute('href');
+    if (
+      !href ||
+      href.trim().toLowerCase().startsWith('javascript:') ||
+      anchor.hasAttribute('download')
+    ) {
+      return;
+    }
+
+    // Check if the link is an in-page hash / anchor link.
+    if (href.startsWith('#')) {
+      event.preventDefault();
+      const targetElement = findTargetElement(href);
+      if (targetElement) {
+        targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+      return;
+    }
+
+    // Check if the URL has the same origin/pathname but with a hash.
+    try {
+      const url = new URL(anchor.href, window.location.href);
+      if (
+        url.hash &&
+        url.origin === window.location.origin &&
+        url.pathname === window.location.pathname
+      ) {
+        event.preventDefault();
+        const targetElement = findTargetElement(url.hash);
+        if (targetElement) {
+          targetElement.scrollIntoView({behavior: 'smooth', block: 'start'});
+        }
+        return;
+      }
+    } catch (e) {
+      // Fall through if URL parsing fails.
+    }
+
+    // For all external or full navigation links, prevent iframe-level navigation
+    // (which breaks in AGSA WebView or sandboxed iframes) and ensure they open
+    // safely in a new tab/window.
+    if (anchor.target !== '_blank') {
+      event.preventDefault();
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+    }
+  }, {capture: true});
+})();</script><script data-bard-client-injected="true">(function(){'use strict';function a(){window.parent.postMessage({type:"interaction"},"*")}window.addEventListener("click",a,{capture:!0,passive:!0});window.addEventListener("touchstart",a,{capture:!0,passive:!0});window.addEventListener("keydown",a,{capture:!0,passive:!0});}).call(this);
+</script><script data-bard-client-injected="true">(function() {
+  const originalConsoleLog = console.log;
+  const originalConsoleError = console.error;
+
+    /**
+   * Normalizes an error event or a promise rejection reason into a structured error object.
+   * @param {*} errorEventOrReason The error object or reason.
+   * @return {object} Structured error data { message, name, stack }.
+   */
+  function getErrorObject(errorEventOrReason) {
+    if (errorEventOrReason instanceof Error) {
+      return {
+        message: errorEventOrReason.message,
+        name: errorEventOrReason.name,
+        stack: errorEventOrReason.stack,
+      };
+    }
+    // Fallback for non-Error objects.
+    try {
+      return {
+        message: JSON.stringify(errorEventOrReason),
+        name: 'UnknownErrorType',
+        stack: null,
+      };
+    } catch (e) {
+      return {
+        message: String(errorEventOrReason),
+        name: 'UnknownErrorTypeNonStringifiable',
+        stack: null,
+      };
+    }
+  }
+
+  /**
+   * Converts an array of arguments (from log/error) into a single string.
+   * Handles Error objects specially to include their message and stack.
+   * @param {Array<*>} args - Arguments passed to console methods.
+   * @return {string} A string representation of the arguments.
+   */
+  function stringifyArgs(args) {
+    return args
+      .map((arg) => {
+        if (arg instanceof Error) {
+          const {message, stack} = arg;
+          return `Error: ${message}${stack ? ('\nStack: ' + stack) : ''}`;
+        }
+        if (typeof arg === 'object' && arg !== null) {
+          try {
+            return JSON.stringify(arg);
+          } catch (error) {
+            return '[Circular Object]';
+          }
+        } else {
+          return String(arg);
+        }
+      })
+      .join(' ');
+  }
+
+  console.log = function(...args) {
+    const logString = stringifyArgs(args);
+    window.parent.postMessage({ type: 'log', message: logString }, '*');
+    originalConsoleLog.apply(console, args);
+  };
+
+  console.error = function(...args) {
+    let errorData;
+    if (args.length > 0 && args[0] instanceof Error) {
+      const err = args[0];
+      // If the first arg is an Error, capture its details.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        ...getErrorObject(err),
+        rawArgsString: stringifyArgs(args.slice(1)),
+        timestamp: new Date().toISOString(),
+      };
+    } else {
+      // If not an Error object, treat all args as a general error message.
+      errorData = {
+        type: 'error',
+        source: 'CONSOLE_ERROR',
+        message: stringifyArgs(args),
+        name: 'ConsoleLoggedError',
+        stack: null,
+        timestamp: new Date().toISOString(),
+      };
+    }
+    window.parent.postMessage(errorData, '*');
+    originalConsoleError.apply(console, args);
+  };
+
+  // Listen for global unhandled synchronous errors.
+  window.addEventListener('error', function(event) {
+    const errorDetails = event.error ? getErrorObject(event.error) : {
+      message: event.message,
+      name: 'GlobalError',
+      stack: null,
+      filename: event.filename,
+      lineno: event.lineno,
+      colno: event.colno,
+    };
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'global',
+      ...errorDetails,
+      message: errorDetails.message || event.message,
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+  // Listen for unhandled promise rejections (asynchronous errors).
+  window.addEventListener('unhandledrejection', function(event) {
+    const errorDetails = getErrorObject(event.reason);
+
+    window.parent.postMessage({
+      type: 'error',
+      source: 'unhandledrejection',
+      ...errorDetails,
+      message: errorDetails.message || 'Unhandled Promise Rejection',
+      timestamp: new Date().toISOString(),
+    }, '*');
+  });
+
+})();</script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cyber life｜舊時代的科技浪漫</title>
+  <!-- Google Fonts: Noto Sans TC & Noto Serif TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;600;700&amp;family=Noto+Serif+TC:wght@600;700;800&amp;display=swap" rel="stylesheet">
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js" crossorigin="anonymous"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            obsidian: '#000000',
+            cosmos: '#0b0d14',
+            slateDark: '#121622',
+            museumBlue: '#435593',
+            museumPurple: '#A696B7',
+            silverLight: '#E2E6EE',
+            silverMuted: '#C0C6D4'
+          },
+          fontFamily: {
+            sans: ['"Noto Sans TC"', 'sans-serif'],
+            serif: ['"Noto Serif TC"', 'serif']
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    :root {
+      --black: #000000;
+      --cosmos: #0b0d14;
+      --blue: #435593;
+      --purple: #A696B7;
+      --silver: #C0C6D4;
+      --silver-light: #E2E6EE;
+    }
+
+    html {
+      scroll-behavior: smooth;
+      scroll-padding-top: 84px;
+    }
+
+    body {
+      background-color: var(--cosmos);
+      color: var(--silver-light);
+      font-family: "Noto Sans TC", sans-serif;
+      line-height: 1.85;
+      overflow-x: hidden;
+    }
+
+    /* 科技感網格背景 */
+    .tech-grid {
+      background-image:
+        linear-gradient(rgba(166, 150, 183, 0.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(67, 85, 147, 0.08) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+
+    /* Hero 視差與備用漸層背景 */
+    .hero-bg {
+      background-color: #000000;
+      background-image:
+        radial-gradient(circle at 75% 35%, rgba(67, 85, 147, 0.35), transparent 50%),
+        radial-gradient(circle at 20% 75%, rgba(166, 150, 183, 0.2), transparent 45%),
+        linear-gradient(rgba(226, 230, 238, 0.04) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(226, 230, 238, 0.04) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+    }
+
+    /* Google Sites 風格的微光卡片 */
+    .museum-card {
+      background: linear-gradient(145deg, rgba(18, 22, 34, 0.92), rgba(11, 13, 20, 0.96));
+      border: 1px solid rgba(192, 198, 212, 0.16);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      transition: transform 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease;
+    }
+    .museum-card:hover {
+      border-color: rgba(166, 150, 183, 0.42);
+      box-shadow: 0 24px 60px rgba(67, 85, 147, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    }
+
+    /* 淡入動畫 */
+    .fade-in {
+      opacity: 0;
+      transform: translateY(24px);
+      transition: opacity 0.75s ease, transform 0.75s ease;
+    }
+    .fade-in.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    @keyframes bob {
+      0%, 100% { transform: translate(-50%, 0); }
+      50% { transform: translate(-50%, 9px); }
+    }
+    .bob-arrow {
+      animation: bob 1.9s infinite ease-in-out;
+    }
+
+    /* 編輯模式視覺提示 */
+    body.editing [data-editable] {
+      outline: 1.5px dashed rgba(166, 150, 183, 0.75);
+      outline-offset: 4px;
+      border-radius: 6px;
+      background-color: rgba(67, 85, 147, 0.12);
+      cursor: text;
+      transition: background-color 0.2s, outline-color 0.2s;
+    }
+    body.editing [data-editable]:hover,
+    body.editing [data-editable]:focus {
+      outline-color: #E2E6EE;
+      background-color: rgba(67, 85, 147, 0.22);
+    }
+
+    .edit-only {
+      display: none !important;
+    }
+    body.editing .edit-only {
+      display: flex !important;
+    }
+    body.editing .edit-only-block {
+      display: block !important;
+    }
+    .edit-only-block {
+      display: none !important;
+    }
+
+    /* 捲軸美化 */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b0d14;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #435593;
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #A696B7;
+    }
+  </style>
+<style>*, ::before, ::after{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }::backdrop{--tw-border-spacing-x:0;--tw-border-spacing-y:0;--tw-translate-x:0;--tw-translate-y:0;--tw-rotate:0;--tw-skew-x:0;--tw-skew-y:0;--tw-scale-x:1;--tw-scale-y:1;--tw-pan-x: ;--tw-pan-y: ;--tw-pinch-zoom: ;--tw-scroll-snap-strictness:proximity;--tw-gradient-from-position: ;--tw-gradient-via-position: ;--tw-gradient-to-position: ;--tw-ordinal: ;--tw-slashed-zero: ;--tw-numeric-figure: ;--tw-numeric-spacing: ;--tw-numeric-fraction: ;--tw-ring-inset: ;--tw-ring-offset-width:0px;--tw-ring-offset-color:#fff;--tw-ring-color:rgb(59 130 246 / 0.5);--tw-ring-offset-shadow:0 0 #0000;--tw-ring-shadow:0 0 #0000;--tw-shadow:0 0 #0000;--tw-shadow-colored:0 0 #0000;--tw-blur: ;--tw-brightness: ;--tw-contrast: ;--tw-grayscale: ;--tw-hue-rotate: ;--tw-invert: ;--tw-saturate: ;--tw-sepia: ;--tw-drop-shadow: ;--tw-backdrop-blur: ;--tw-backdrop-brightness: ;--tw-backdrop-contrast: ;--tw-backdrop-grayscale: ;--tw-backdrop-hue-rotate: ;--tw-backdrop-invert: ;--tw-backdrop-opacity: ;--tw-backdrop-saturate: ;--tw-backdrop-sepia: ;--tw-contain-size: ;--tw-contain-layout: ;--tw-contain-paint: ;--tw-contain-style: }/* ! tailwindcss v3.4.17 | MIT License | https://tailwindcss.com */*,::after,::before{box-sizing:border-box;border-width:0;border-style:solid;border-color:#e5e7eb}::after,::before{--tw-content:''}:host,html{line-height:1.5;-webkit-text-size-adjust:100%;-moz-tab-size:4;tab-size:4;font-family:"Noto Sans TC", sans-serif;font-feature-settings:normal;font-variation-settings:normal;-webkit-tap-highlight-color:transparent}body{margin:0;line-height:inherit}hr{height:0;color:inherit;border-top-width:1px}abbr:where([title]){-webkit-text-decoration:underline dotted;text-decoration:underline dotted}h1,h2,h3,h4,h5,h6{font-size:inherit;font-weight:inherit}a{color:inherit;text-decoration:inherit}b,strong{font-weight:bolder}code,kbd,pre,samp{font-family:ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;font-feature-settings:normal;font-variation-settings:normal;font-size:1em}small{font-size:80%}sub,sup{font-size:75%;line-height:0;position:relative;vertical-align:baseline}sub{bottom:-.25em}sup{top:-.5em}table{text-indent:0;border-color:inherit;border-collapse:collapse}button,input,optgroup,select,textarea{font-family:inherit;font-feature-settings:inherit;font-variation-settings:inherit;font-size:100%;font-weight:inherit;line-height:inherit;letter-spacing:inherit;color:inherit;margin:0;padding:0}button,select{text-transform:none}button,input:where([type=button]),input:where([type=reset]),input:where([type=submit]){-webkit-appearance:button;background-color:transparent;background-image:none}:-moz-focusring{outline:auto}:-moz-ui-invalid{box-shadow:none}progress{vertical-align:baseline}::-webkit-inner-spin-button,::-webkit-outer-spin-button{height:auto}[type=search]{-webkit-appearance:textfield;outline-offset:-2px}::-webkit-search-decoration{-webkit-appearance:none}::-webkit-file-upload-button{-webkit-appearance:button;font:inherit}summary{display:list-item}blockquote,dd,dl,figure,h1,h2,h3,h4,h5,h6,hr,p,pre{margin:0}fieldset{margin:0;padding:0}legend{padding:0}menu,ol,ul{list-style:none;margin:0;padding:0}dialog{padding:0}textarea{resize:vertical}input::placeholder,textarea::placeholder{opacity:1;color:#9ca3af}[role=button],button{cursor:pointer}:disabled{cursor:default}audio,canvas,embed,iframe,img,object,svg,video{display:block;vertical-align:middle}img,video{max-width:100%;height:auto}[hidden]:where(:not([hidden=until-found])){display:none}.pointer-events-none{pointer-events:none}.visible{visibility:visible}.fixed{position:fixed}.absolute{position:absolute}.relative{position:relative}.inset-0{inset:0px}.inset-x-0{left:0px;right:0px}.-bottom-24{bottom:-6rem}.-left-24{left:-6rem}.-right-24{right:-6rem}.-top-24{top:-6rem}.bottom-4{bottom:1rem}.bottom-5{bottom:1.25rem}.bottom-7{bottom:1.75rem}.left-1\/2{left:50%}.right-4{right:1rem}.right-5{right:1.25rem}.right-6{right:1.5rem}.top-0{top:0px}.top-24{top:6rem}.z-10{z-index:10}.z-20{z-index:20}.z-40{z-index:40}.z-50{z-index:50}.order-1{order:1}.order-2{order:2}.mx-auto{margin-left:auto;margin-right:auto}.my-8{margin-top:2rem;margin-bottom:2rem}.mb-1{margin-bottom:0.25rem}.mb-1\.5{margin-bottom:0.375rem}.mb-10{margin-bottom:2.5rem}.mb-16{margin-bottom:4rem}.mb-3{margin-bottom:0.75rem}.mb-4{margin-bottom:1rem}.mb-5{margin-bottom:1.25rem}.mb-6{margin-bottom:1.5rem}.mb-8{margin-bottom:2rem}.mt-1{margin-top:0.25rem}.mt-10{margin-top:2.5rem}.mt-6{margin-top:1.5rem}.mt-auto{margin-top:auto}.block{display:block}.inline-block{display:inline-block}.flex{display:flex}.inline-flex{display:inline-flex}.grid{display:grid}.hidden{display:none}.h-0\.5{height:0.125rem}.h-1{height:0.25rem}.h-1\.5{height:0.375rem}.h-16{height:4rem}.h-2\.5{height:0.625rem}.h-36{height:9rem}.h-5{height:1.25rem}.h-64{height:16rem}.h-9{height:2.25rem}.h-\[280px\]{height:280px}.h-full{height:100%}.max-h-\[360px\]{max-height:360px}.min-h-\[100svh\]{min-height:100svh}.min-h-\[280px\]{min-height:280px}.w-1\.5{width:0.375rem}.w-16{width:4rem}.w-2\.5{width:0.625rem}.w-20{width:5rem}.w-36{width:9rem}.w-44{width:11rem}.w-5{width:1.25rem}.w-64{width:16rem}.w-9{width:2.25rem}.w-\[94vw\]{width:94vw}.w-fit{width:-moz-fit-content;width:fit-content}.w-full{width:100%}.w-28{width:7rem}.max-w-2xl{max-width:42rem}.max-w-3xl{max-width:48rem}.max-w-5xl{max-width:64rem}.max-w-6xl{max-width:72rem}.max-w-7xl{max-width:80rem}.max-w-md{max-width:28rem}.max-w-xl{max-width:36rem}.flex-1{flex:1 1 0%}.shrink-0{flex-shrink:0}.-translate-x-1\/2{--tw-translate-x:-50%;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.scale-105{--tw-scale-x:1.05;--tw-scale-y:1.05;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}@keyframes pulse{50%{opacity:.5}}.animate-pulse{animation:pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite}.cursor-pointer{cursor:pointer}.grid-cols-1{grid-template-columns:repeat(1, minmax(0, 1fr))}.flex-col{flex-direction:column}.flex-wrap{flex-wrap:wrap}.items-start{align-items:flex-start}.items-center{align-items:center}.items-baseline{align-items:baseline}.justify-end{justify-content:flex-end}.justify-center{justify-content:center}.justify-between{justify-content:space-between}.gap-1\.5{gap:0.375rem}.gap-2{gap:0.5rem}.gap-2\.5{gap:0.625rem}.gap-3{gap:0.75rem}.gap-4{gap:1rem}.gap-6{gap:1.5rem}.gap-7{gap:1.75rem}.gap-8{gap:2rem}.space-y-12 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(3rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(3rem * var(--tw-space-y-reverse))}.space-y-2 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.5rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.5rem * var(--tw-space-y-reverse))}.space-y-3 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(0.75rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(0.75rem * var(--tw-space-y-reverse))}.space-y-4 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(1rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(1rem * var(--tw-space-y-reverse))}.overflow-hidden{overflow:hidden}.whitespace-pre-line{white-space:pre-line}.rounded-2xl{border-radius:1rem}.rounded-3xl{border-radius:1.5rem}.rounded-full{border-radius:9999px}.rounded-lg{border-radius:0.5rem}.rounded-xl{border-radius:0.75rem}.border{border-width:1px}.border-b{border-bottom-width:1px}.border-l-4{border-left-width:4px}.border-t{border-top-width:1px}.border-museumBlue{--tw-border-opacity:1;border-color:rgb(67 85 147 / var(--tw-border-opacity, 1))}.border-museumBlue\/50{border-color:rgb(67 85 147 / 0.5)}.border-museumBlue\/60{border-color:rgb(67 85 147 / 0.6)}.border-museumPurple{--tw-border-opacity:1;border-color:rgb(166 150 183 / var(--tw-border-opacity, 1))}.border-museumPurple\/25{border-color:rgb(166 150 183 / 0.25)}.border-museumPurple\/40{border-color:rgb(166 150 183 / 0.4)}.border-museumPurple\/50{border-color:rgb(166 150 183 / 0.5)}.border-museumPurple\/60{border-color:rgb(166 150 183 / 0.6)}.border-museumPurple\/70{border-color:rgb(166 150 183 / 0.7)}.border-silverMuted\/10{border-color:rgb(192 198 212 / 0.1)}.border-silverMuted\/15{border-color:rgb(192 198 212 / 0.15)}.border-silverMuted\/20{border-color:rgb(192 198 212 / 0.2)}.border-silverMuted\/25{border-color:rgb(192 198 212 / 0.25)}.border-silverMuted\/30{border-color:rgb(192 198 212 / 0.3)}.border-silverMuted\/35{border-color:rgb(192 198 212 / 0.35)}.border-transparent{border-color:transparent}.bg-black{--tw-bg-opacity:1;background-color:rgb(0 0 0 / var(--tw-bg-opacity, 1))}.bg-black\/40{background-color:rgb(0 0 0 / 0.4)}.bg-black\/60{background-color:rgb(0 0 0 / 0.6)}.bg-black\/80{background-color:rgb(0 0 0 / 0.8)}.bg-black\/85{background-color:rgb(0 0 0 / 0.85)}.bg-black\/95{background-color:rgb(0 0 0 / 0.95)}.bg-cosmos\/95{background-color:rgb(11 13 20 / 0.95)}.bg-emerald-400{--tw-bg-opacity:1;background-color:rgb(52 211 153 / var(--tw-bg-opacity, 1))}.bg-museumBlue{--tw-bg-opacity:1;background-color:rgb(67 85 147 / var(--tw-bg-opacity, 1))}.bg-museumBlue\/15{background-color:rgb(67 85 147 / 0.15)}.bg-museumBlue\/20{background-color:rgb(67 85 147 / 0.2)}.bg-museumBlue\/25{background-color:rgb(67 85 147 / 0.25)}.bg-museumPurple{--tw-bg-opacity:1;background-color:rgb(166 150 183 / var(--tw-bg-opacity, 1))}.bg-museumPurple\/10{background-color:rgb(166 150 183 / 0.1)}.bg-museumPurple\/15{background-color:rgb(166 150 183 / 0.15)}.bg-museumPurple\/25{background-color:rgb(166 150 183 / 0.25)}.bg-slateDark{--tw-bg-opacity:1;background-color:rgb(18 22 34 / var(--tw-bg-opacity, 1))}.bg-white\/5{background-color:rgb(255 255 255 / 0.05)}.bg-\[radial-gradient\(circle_at_25\%_50\%\2c rgba\(67\2c 85\2c 147\2c 0\.18\)\2c transparent_55\%\)\]{background-image:radial-gradient(circle at 25% 50%,rgba(67,85,147,0.18),transparent 55%)}.bg-gradient-to-b{background-image:linear-gradient(to bottom, var(--tw-gradient-stops))}.bg-gradient-to-br{background-image:linear-gradient(to bottom right, var(--tw-gradient-stops))}.bg-gradient-to-r{background-image:linear-gradient(to right, var(--tw-gradient-stops))}.bg-gradient-to-t{background-image:linear-gradient(to top, var(--tw-gradient-stops))}.from-black{--tw-gradient-from:#000 var(--tw-gradient-from-position);--tw-gradient-to:rgb(0 0 0 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-cosmos{--tw-gradient-from:#0b0d14 var(--tw-gradient-from-position);--tw-gradient-to:rgb(11 13 20 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-museumBlue{--tw-gradient-from:#435593 var(--tw-gradient-from-position);--tw-gradient-to:rgb(67 85 147 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-museumBlue\/25{--tw-gradient-from:rgb(67 85 147 / 0.25) var(--tw-gradient-from-position);--tw-gradient-to:rgb(67 85 147 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.from-transparent{--tw-gradient-from:transparent var(--tw-gradient-from-position);--tw-gradient-to:rgb(0 0 0 / 0) var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), var(--tw-gradient-to)}.via-black\/85{--tw-gradient-to:rgb(0 0 0 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), rgb(0 0 0 / 0.85) var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-museumBlue{--tw-gradient-to:rgb(67 85 147 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #435593 var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-museumPurple{--tw-gradient-to:rgb(166 150 183 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #A696B7 var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-slateDark{--tw-gradient-to:rgb(18 22 34 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), #121622 var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-slateDark\/60{--tw-gradient-to:rgb(18 22 34 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), rgb(18 22 34 / 0.6) var(--tw-gradient-via-position), var(--tw-gradient-to)}.via-transparent{--tw-gradient-to:rgb(0 0 0 / 0)  var(--tw-gradient-to-position);--tw-gradient-stops:var(--tw-gradient-from), transparent var(--tw-gradient-via-position), var(--tw-gradient-to)}.to-black\/60{--tw-gradient-to:rgb(0 0 0 / 0.6) var(--tw-gradient-to-position)}.to-cosmos{--tw-gradient-to:#0b0d14 var(--tw-gradient-to-position)}.to-cosmos\/40{--tw-gradient-to:rgb(11 13 20 / 0.4) var(--tw-gradient-to-position)}.to-museumBlue\/20{--tw-gradient-to:rgb(67 85 147 / 0.2) var(--tw-gradient-to-position)}.to-museumPurple{--tw-gradient-to:#A696B7 var(--tw-gradient-to-position)}.to-museumPurple\/10{--tw-gradient-to:rgb(166 150 183 / 0.1) var(--tw-gradient-to-position)}.to-museumPurple\/20{--tw-gradient-to:rgb(166 150 183 / 0.2) var(--tw-gradient-to-position)}.to-museumPurple\/60{--tw-gradient-to:rgb(166 150 183 / 0.6) var(--tw-gradient-to-position)}.to-silverLight{--tw-gradient-to:#E2E6EE var(--tw-gradient-to-position)}.to-silverMuted{--tw-gradient-to:#C0C6D4 var(--tw-gradient-to-position)}.to-transparent{--tw-gradient-to:transparent var(--tw-gradient-to-position)}.bg-clip-text{-webkit-background-clip:text;background-clip:text}.object-contain{object-fit:contain}.object-cover{object-fit:cover}.p-2{padding:0.5rem}.p-4{padding:1rem}.p-5{padding:1.25rem}.p-6{padding:1.5rem}.p-7{padding:1.75rem}.p-8{padding:2rem}.px-3{padding-left:0.75rem;padding-right:0.75rem}.px-3\.5{padding-left:0.875rem;padding-right:0.875rem}.px-4{padding-left:1rem;padding-right:1rem}.px-5{padding-left:1.25rem;padding-right:1.25rem}.px-6{padding-left:1.5rem;padding-right:1.5rem}.py-1{padding-top:0.25rem;padding-bottom:0.25rem}.py-1\.5{padding-top:0.375rem;padding-bottom:0.375rem}.py-10{padding-top:2.5rem;padding-bottom:2.5rem}.py-14{padding-top:3.5rem;padding-bottom:3.5rem}.py-2{padding-top:0.5rem;padding-bottom:0.5rem}.py-2\.5{padding-top:0.625rem;padding-bottom:0.625rem}.py-24{padding-top:6rem;padding-bottom:6rem}.py-28{padding-top:7rem;padding-bottom:7rem}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}.py-4{padding-top:1rem;padding-bottom:1rem}.px-2\.5{padding-left:0.625rem;padding-right:0.625rem}.pl-6{padding-left:1.5rem}.pt-4{padding-top:1rem}.text-center{text-align:center}.font-serif{font-family:"Noto Serif TC", serif}.text-2xl{font-size:1.5rem;line-height:2rem}.text-3xl{font-size:1.875rem;line-height:2.25rem}.text-5xl{font-size:3rem;line-height:1}.text-6xl{font-size:3.75rem;line-height:1}.text-\[10px\]{font-size:10px}.text-lg{font-size:1.125rem;line-height:1.75rem}.text-sm{font-size:0.875rem;line-height:1.25rem}.text-xl{font-size:1.25rem;line-height:1.75rem}.text-xs{font-size:0.75rem;line-height:1rem}.font-bold{font-weight:700}.font-extrabold{font-weight:800}.font-medium{font-weight:500}.font-normal{font-weight:400}.font-semibold{font-weight:600}.uppercase{text-transform:uppercase}.leading-\[1\.08\]{line-height:1.08}.leading-\[1\.95\]{line-height:1.95}.leading-\[2\]{line-height:2}.leading-none{line-height:1}.leading-relaxed{line-height:1.625}.leading-tight{line-height:1.25}.tracking-\[0\.22em\]{letter-spacing:0.22em}.tracking-\[0\.25em\]{letter-spacing:0.25em}.tracking-\[0\.35em\]{letter-spacing:0.35em}.tracking-\[0\.3em\]{letter-spacing:0.3em}.tracking-tight{letter-spacing:-0.025em}.tracking-wide{letter-spacing:0.025em}.tracking-wider{letter-spacing:0.05em}.tracking-widest{letter-spacing:0.1em}.text-museumPurple{--tw-text-opacity:1;color:rgb(166 150 183 / var(--tw-text-opacity, 1))}.text-silverLight{--tw-text-opacity:1;color:rgb(226 230 238 / var(--tw-text-opacity, 1))}.text-silverLight\/85{color:rgb(226 230 238 / 0.85)}.text-silverLight\/90{color:rgb(226 230 238 / 0.9)}.text-silverMuted{--tw-text-opacity:1;color:rgb(192 198 212 / var(--tw-text-opacity, 1))}.text-silverMuted\/60{color:rgb(192 198 212 / 0.6)}.text-silverMuted\/70{color:rgb(192 198 212 / 0.7)}.text-silverMuted\/80{color:rgb(192 198 212 / 0.8)}.text-transparent{color:transparent}.text-white{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.text-red-300{--tw-text-opacity:1;color:rgb(252 165 165 / var(--tw-text-opacity, 1))}.underline{-webkit-text-decoration-line:underline;text-decoration-line:underline}.underline-offset-4{text-underline-offset:4px}.antialiased{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}.opacity-45{opacity:0.45}.shadow-2xl{--tw-shadow:0 25px 50px -12px rgb(0 0 0 / 0.25);--tw-shadow-colored:0 25px 50px -12px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-\[0_0_40px_rgba\(166\2c 150\2c 183\2c 0\.18\)\]{--tw-shadow:0 0 40px rgba(166,150,183,0.18);--tw-shadow-colored:0 0 40px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-inner{--tw-shadow:inset 0 2px 4px 0 rgb(0 0 0 / 0.05);--tw-shadow-colored:inset 0 2px 4px 0 var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-lg{--tw-shadow:0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);--tw-shadow-colored:0 10px 15px -3px var(--tw-shadow-color), 0 4px 6px -4px var(--tw-shadow-color);box-shadow:var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)}.shadow-museumBlue\/30{--tw-shadow-color:rgb(67 85 147 / 0.3);--tw-shadow:var(--tw-shadow-colored)}.blur-3xl{--tw-blur:blur(64px);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_0_20px_rgba\(166\2c 150\2c 183\2c 0\.25\)\]{--tw-drop-shadow:drop-shadow(0 0 20px rgba(166,150,183,0.25));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_0_20px_rgba\(166\2c 150\2c 183\2c 0\.28\)\]{--tw-drop-shadow:drop-shadow(0 0 20px rgba(166,150,183,0.28));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_0_20px_rgba\(67\2c 85\2c 147\2c 0\.35\)\]{--tw-drop-shadow:drop-shadow(0 0 20px rgba(67,85,147,0.35));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_12px_30px_rgba\(0\2c 0\2c 0\2c 0\.6\)\]{--tw-drop-shadow:drop-shadow(0 12px 30px rgba(0,0,0,0.6));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.drop-shadow-\[0_4px_24px_rgba\(67\2c 85\2c 147\2c 0\.45\)\]{--tw-drop-shadow:drop-shadow(0 4px 24px rgba(67,85,147,0.45));filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.grayscale{--tw-grayscale:grayscale(100%);filter:var(--tw-blur) var(--tw-brightness) var(--tw-contrast) var(--tw-grayscale) var(--tw-hue-rotate) var(--tw-invert) var(--tw-saturate) var(--tw-sepia) var(--tw-drop-shadow)}.backdrop-blur-md{--tw-backdrop-blur:blur(12px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-sm{--tw-backdrop-blur:blur(4px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.backdrop-blur-xl{--tw-backdrop-blur:blur(24px);-webkit-backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia);backdrop-filter:var(--tw-backdrop-blur) var(--tw-backdrop-brightness) var(--tw-backdrop-contrast) var(--tw-backdrop-grayscale) var(--tw-backdrop-hue-rotate) var(--tw-backdrop-invert) var(--tw-backdrop-opacity) var(--tw-backdrop-saturate) var(--tw-backdrop-sepia)}.transition{transition-property:color, background-color, border-color, fill, stroke, opacity, box-shadow, transform, filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter;transition-property:color, background-color, border-color, text-decoration-color, fill, stroke, opacity, box-shadow, transform, filter, backdrop-filter, -webkit-text-decoration-color, -webkit-backdrop-filter;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-all{transition-property:all;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.transition-transform{transition-property:transform;transition-timing-function:cubic-bezier(0.4, 0, 0.2, 1);transition-duration:150ms}.duration-300{transition-duration:300ms}.duration-500{transition-duration:500ms}.duration-700{transition-duration:700ms}.selection\:bg-museumPurple *::selection{--tw-bg-opacity:1;background-color:rgb(166 150 183 / var(--tw-bg-opacity, 1))}.selection\:text-black *::selection{--tw-text-opacity:1;color:rgb(0 0 0 / var(--tw-text-opacity, 1))}.selection\:bg-museumPurple::selection{--tw-bg-opacity:1;background-color:rgb(166 150 183 / var(--tw-bg-opacity, 1))}.selection\:text-black::selection{--tw-text-opacity:1;color:rgb(0 0 0 / var(--tw-text-opacity, 1))}.file\:mr-3::file-selector-button{margin-right:0.75rem}.file\:rounded-lg::file-selector-button{border-radius:0.5rem}.file\:border-0::file-selector-button{border-width:0px}.file\:bg-museumBlue::file-selector-button{--tw-bg-opacity:1;background-color:rgb(67 85 147 / var(--tw-bg-opacity, 1))}.file\:px-4::file-selector-button{padding-left:1rem;padding-right:1rem}.file\:py-2::file-selector-button{padding-top:0.5rem;padding-bottom:0.5rem}.file\:text-white::file-selector-button{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:scale-105:hover{--tw-scale-x:1.05;--tw-scale-y:1.05;transform:translate(var(--tw-translate-x), var(--tw-translate-y)) rotate(var(--tw-rotate)) skewX(var(--tw-skew-x)) skewY(var(--tw-skew-y)) scaleX(var(--tw-scale-x)) scaleY(var(--tw-scale-y))}.hover\:border-museumPurple:hover{--tw-border-opacity:1;border-color:rgb(166 150 183 / var(--tw-border-opacity, 1))}.hover\:border-red-400\/50:hover{border-color:rgb(248 113 113 / 0.5)}.hover\:bg-blue-600:hover{--tw-bg-opacity:1;background-color:rgb(37 99 235 / var(--tw-bg-opacity, 1))}.hover\:bg-museumBlue:hover{--tw-bg-opacity:1;background-color:rgb(67 85 147 / var(--tw-bg-opacity, 1))}.hover\:bg-museumBlue\/45:hover{background-color:rgb(67 85 147 / 0.45)}.hover\:bg-museumPurple\/20:hover{background-color:rgb(166 150 183 / 0.2)}.hover\:bg-museumPurple\/45:hover{background-color:rgb(166 150 183 / 0.45)}.hover\:bg-red-500\/20:hover{background-color:rgb(239 68 68 / 0.2)}.hover\:bg-white\/10:hover{background-color:rgb(255 255 255 / 0.1)}.hover\:text-museumPurple:hover{--tw-text-opacity:1;color:rgb(166 150 183 / var(--tw-text-opacity, 1))}.hover\:text-white:hover{--tw-text-opacity:1;color:rgb(255 255 255 / var(--tw-text-opacity, 1))}.hover\:file\:bg-blue-600::file-selector-button:hover{--tw-bg-opacity:1;background-color:rgb(37 99 235 / var(--tw-bg-opacity, 1))}.focus\:border-museumPurple:focus{--tw-border-opacity:1;border-color:rgb(166 150 183 / var(--tw-border-opacity, 1))}.focus\:outline-none:focus{outline:2px solid transparent;outline-offset:2px}.group:hover .group-hover\:text-museumPurple{--tw-text-opacity:1;color:rgb(166 150 183 / var(--tw-text-opacity, 1))}@media (min-width: 640px){.sm\:mb-24{margin-bottom:6rem}.sm\:inline{display:inline}.sm\:h-20{height:5rem}.sm\:h-40{height:10rem}.sm\:h-44{height:11rem}.sm\:h-\[320px\]{height:320px}.sm\:min-h-\[380px\]{min-height:380px}.sm\:w-44{width:11rem}.sm\:w-52{width:13rem}.sm\:grid-cols-2{grid-template-columns:repeat(2, minmax(0, 1fr))}.sm\:flex-row{flex-direction:row}.sm\:items-end{align-items:flex-end}.sm\:items-center{align-items:center}.sm\:gap-12{gap:3rem}.sm\:gap-3{gap:0.75rem}.sm\:space-y-16 > :not([hidden]) ~ :not([hidden]){--tw-space-y-reverse:0;margin-top:calc(4rem * calc(1 - var(--tw-space-y-reverse)));margin-bottom:calc(4rem * var(--tw-space-y-reverse))}.sm\:border-l{border-left-width:1px}.sm\:border-silverMuted\/20{border-color:rgb(192 198 212 / 0.2)}.sm\:p-10{padding:2.5rem}.sm\:p-12{padding:3rem}.sm\:px-10{padding-left:2.5rem;padding-right:2.5rem}.sm\:px-4{padding-left:1rem;padding-right:1rem}.sm\:px-6{padding-left:1.5rem;padding-right:1.5rem}.sm\:py-32{padding-top:8rem;padding-bottom:8rem}.sm\:pl-8{padding-left:2rem}.sm\:text-2xl{font-size:1.5rem;line-height:2rem}.sm\:text-4xl{font-size:2.25rem;line-height:2.5rem}.sm\:text-6xl{font-size:3.75rem;line-height:1}.sm\:text-7xl{font-size:4.5rem;line-height:1}.sm\:text-base{font-size:1rem;line-height:1.5rem}.sm\:text-sm{font-size:0.875rem;line-height:1.25rem}.sm\:text-xl{font-size:1.25rem;line-height:1.75rem}}@media (min-width: 768px){.md\:col-span-4{grid-column:span 4 / span 4}.md\:col-span-8{grid-column:span 8 / span 8}.md\:flex{display:flex}.md\:hidden{display:none}.md\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.md\:justify-start{justify-content:flex-start}.md\:text-left{text-align:left}.md\:text-2xl{font-size:1.5rem;line-height:2rem}.md\:text-5xl{font-size:3rem;line-height:1}.md\:text-8xl{font-size:6rem;line-height:1}.md\:text-\[26px\]{font-size:26px}}@media (min-width: 1024px){.lg\:order-1{order:1}.lg\:order-2{order:2}.lg\:col-span-6{grid-column:span 6 / span 6}.lg\:grid-cols-12{grid-template-columns:repeat(12, minmax(0, 1fr))}.lg\:border-b-0{border-bottom-width:0px}.lg\:border-l{border-left-width:1px}.lg\:border-r{border-right-width:1px}.lg\:p-12{padding:3rem}.lg\:p-14{padding:3.5rem}.lg\:p-16{padding:4rem}.lg\:px-10{padding-left:2.5rem;padding-right:2.5rem}.lg\:px-16{padding-left:4rem;padding-right:4rem}.lg\:text-8xl{font-size:6rem;line-height:1}.lg\:text-9xl{font-size:8rem;line-height:1}}</style></head>
+<body class="antialiased selection:bg-museumPurple selection:text-black">
+
+  <!-- 頂部固定導覽列（Google Sites 風格） -->
+  <nav id="navbar" class="fixed top-0 inset-x-0 z-40 transition-all duration-300 border-b bg-black/85 backdrop-blur-xl border-silverMuted/15">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-10 h-16 sm:h-20 flex items-center justify-between gap-4">
+      <!-- 品牌與標題 -->
+      <a href="#top" class="flex items-center gap-3 group shrink-0">
+        <div class="w-9 h-9 rounded-lg overflow-hidden border border-silverMuted/30 bg-slateDark flex items-center justify-center shadow-inner">
+          <img id="logo-img" src="assets/logo.png" alt="展覽標誌" class="w-full h-full object-contain" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" style="display: none;">
+          <div class="hidden w-full h-full items-center justify-center bg-gradient-to-br from-museumBlue to-museumPurple/60 text-white font-serif font-bold text-sm" style="display: flex;">C</div>
+        </div>
+        <div class="flex flex-col">
+          <span class="font-serif font-bold text-lg text-white tracking-wide leading-tight group-hover:text-museumPurple transition" data-editable="brand-title" contenteditable="false">Cyber life</span>
+          <span class="text-[10px] tracking-[0.22em] text-silverMuted hidden sm:inline">ONLINE EXHIBITION</span>
+        </div>
+      </a>
+
+      <!-- 桌面導覽連結 -->
+      <div class="hidden md:flex items-center gap-7 text-sm tracking-widest text-silverLight/85">
+        <a href="#curation" class="hover:text-museumPurple transition">策展論述</a>
+        <a href="#exhibits" class="hover:text-museumPurple transition">展品</a>
+        <a href="#audio" class="hover:text-museumPurple transition">語音導覽</a>
+        <a href="#data" class="hover:text-museumPurple transition">數據牆</a>
+      </div>
+
+      <!-- 右側操作區：編輯模式按鈕 + 手機選單 -->
+      <div class="flex items-center gap-2 sm:gap-3">
+        <button id="toggle-edit-btn" type="button" class="flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-full text-xs sm:text-sm font-medium border border-museumPurple/50 bg-museumBlue/25 hover:bg-museumBlue/45 text-silverLight transition shadow-lg cursor-pointer">
+          <span id="edit-btn-icon">👁️</span>
+          <span id="edit-btn-text">瀏覽模式</span>
+        </button>
+        <button id="mobile-menu-btn" type="button" aria-label="開啟選單" class="md:hidden p-2 rounded-lg border border-silverMuted/30 text-silverLight hover:bg-white/10 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 手機版展開選單 -->
+    <div id="mobile-menu" class="hidden md:hidden bg-black/95 backdrop-blur-xl border-b border-silverMuted/20 px-6 py-4 space-y-3 text-sm tracking-widest">
+      <a href="#curation" class="block py-2 text-silverLight hover:text-museumPurple transition">策展論述</a>
+      <a href="#exhibits" class="block py-2 text-silverLight hover:text-museumPurple transition">展品</a>
+      <a href="#audio" class="block py-2 text-silverLight hover:text-museumPurple transition">語音導覽</a>
+      <a href="#data" class="block py-2 text-silverLight hover:text-museumPurple transition">數據牆</a>
+    </div>
+  </nav>
+
+  <!-- 編輯模式工具列（僅在編輯模式顯示） -->
+  <div id="edit-toolbar" class="edit-only fixed bottom-5 left-1/2 -translate-x-1/2 z-50 w-[94vw] max-w-3xl bg-cosmos/95 backdrop-blur-xl border border-museumPurple/60 rounded-2xl shadow-2xl px-4 py-3 flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2 text-xs sm:text-sm text-museumPurple font-medium">
+      <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
+      <span>視覺化編輯中（點擊頁面文字即可修改）</span>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button id="save-btn" type="button" class="px-3.5 py-1.5 rounded-lg bg-museumBlue hover:bg-blue-600 text-white text-xs sm:text-sm font-medium transition cursor-pointer">
+        💾 儲存變更
+      </button>
+      <button id="export-btn" type="button" class="px-3.5 py-1.5 rounded-lg bg-museumPurple/25 hover:bg-museumPurple/45 border border-museumPurple/60 text-white text-xs sm:text-sm font-medium transition cursor-pointer">
+        ⬇ 匯出 HTML
+      </button>
+      <button id="reset-btn" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-red-500/20 border border-silverMuted/30 hover:border-red-400/50 text-silverLight text-xs sm:text-sm transition cursor-pointer">
+        ↺ 重置
+      </button>
+    </div>
+  </div>
+
+  <!-- 1. 展覽主視覺（Hero） -->
+  <header id="top" class="relative min-h-[100svh] flex items-center overflow-hidden hero-bg">
+    <!-- 背景圖片層（支援本機 assets/hero.png 與上傳覆蓋） -->
+    <img id="hero-bg-img" src="assets/hero.png" alt="Cyber life 主視覺" class="absolute inset-0 w-full h-full object-cover grayscale opacity-45 scale-105 transition-transform duration-700 pointer-events-none" onerror="this.style.opacity='0';" style="opacity: 0;">
+    <!-- 漸層遮罩層 -->
+    <div class="absolute inset-0 bg-gradient-to-r from-black via-black/85 to-cosmos/40 pointer-events-none"></div>
+    <div class="absolute inset-0 bg-gradient-to-t from-cosmos via-transparent to-black/60 pointer-events-none"></div>
+
+    <!-- 編輯模式：更換主視覺背景按鈕 -->
+    <div class="edit-only absolute top-24 right-6 z-20">
+      <button type="button" onclick="openImageModal('hero-bg-img', '更換主視覺背景圖片')" class="px-4 py-2 rounded-xl bg-black/80 backdrop-blur-md border border-museumPurple text-silverLight text-xs sm:text-sm hover:bg-museumBlue transition shadow-lg cursor-pointer">
+        🖼️ 更換主視覺圖片
+      </button>
+    </div>
+
+    <!-- 主視覺文字內容 -->
+    <div class="relative z-10 w-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-16 py-28">
+      <div class="max-w-3xl">
+        <div class="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full border border-museumPurple/40 bg-museumBlue/15 backdrop-blur-sm mb-6">
+          <span class="w-1.5 h-1.5 rounded-full bg-museumPurple"></span>
+          <p class="text-xs sm:text-sm tracking-[0.3em] text-museumPurple font-medium" data-editable="hero-eyebrow" contenteditable="false">舊時代的科技浪漫</p>
+        </div>
+
+        <h1 class="font-serif font-extrabold text-6xl sm:text-7xl md:text-8xl lg:text-9xl text-white tracking-tight leading-[1.08] drop-shadow-[0_4px_24px_rgba(67,85,147,0.45)]" data-editable="hero-title" contenteditable="false">Cyber life</h1>
+
+        <div class="w-20 h-1 bg-gradient-to-r from-museumBlue via-museumPurple to-silverMuted rounded-full my-8"></div>
+
+        <p class="text-lg sm:text-xl md:text-2xl text-silverLight/90 font-normal leading-relaxed whitespace-pre-line max-w-xl" data-editable="hero-tagline" contenteditable="false">科技讓你成為你想成為的樣子
+
+而2026的我們是這樣的。</p>
+
+        <div class="mt-10 flex flex-wrap gap-4">
+          <a href="#curation" class="px-6 py-3 rounded-xl bg-museumBlue hover:bg-blue-600 text-white text-sm font-medium tracking-wider transition shadow-lg shadow-museumBlue/30">
+            開始觀展
+          </a>
+          <a href="#audio" class="px-6 py-3 rounded-xl border border-silverMuted/35 hover:border-museumPurple bg-white/5 hover:bg-white/10 text-silverLight text-sm font-medium tracking-wider transition">
+            ▶ 語音導覽
+          </a>
+        </div>
+      </div>
+    </div>
+
+    <!-- 向下捲動箭頭 -->
+    <a href="#curation" aria-label="向下瀏覽策展論述" class="bob-arrow absolute bottom-7 left-1/2 z-20 text-silverMuted hover:text-white transition text-2xl">
+      ↓
+    </a>
+  </header>
+
+  <!-- 2. 策展論述（CURATORIAL STATEMENT） -->
+  <section id="curation" class="relative py-24 sm:py-32 px-4 sm:px-6 lg:px-10 tech-grid border-t border-silverMuted/10">
+    <div class="max-w-5xl mx-auto fade-in visible">
+      <div class="museum-card rounded-3xl p-8 sm:p-12 lg:p-16 relative overflow-hidden">
+        <!-- 裝飾光暈 -->
+        <div class="absolute -top-24 -right-24 w-64 h-64 bg-museumPurple/15 rounded-full blur-3xl pointer-events-none"></div>
+        <div class="absolute -bottom-24 -left-24 w-64 h-64 bg-museumBlue/20 rounded-full blur-3xl pointer-events-none"></div>
+
+        <div class="relative z-10">
+          <p class="text-xs tracking-[0.35em] text-museumPurple font-medium mb-3" data-editable="curation-label" contenteditable="false">CURATORIAL STATEMENT</p>
+          <h2 class="font-serif font-bold text-3xl sm:text-4xl md:text-5xl text-white mb-8" data-editable="curation-title" contenteditable="false">策展論述</h2>
+          <blockquote class="border-l-4 border-museumBlue pl-6 sm:pl-8 py-2">
+            <p class="font-serif font-semibold text-xl sm:text-2xl md:text-[26px] text-silverLight leading-[1.95]" data-editable="curation-text" contenteditable="false">026年有許多科技產物都在人們心中留下了一些記憶，其中有2026年的電子競技玩家們所使用的科技產品，以及部分不玩遊戲的電腦使用者，也會使用的科技產品， 這場展覽主要挑選大多數2026年PC玩家會使用的，滑鼠、鍵盤和螢幕等，來看看科技讓當時的人在使用上達到了什麼樣的方便以及使用性。</p>
+          </blockquote>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 三大展區（Exhibits） -->
+  <section id="exhibits" class="py-24 sm:py-32 px-4 sm:px-6 lg:px-10 bg-gradient-to-b from-cosmos via-slateDark/60 to-cosmos border-t border-silverMuted/10">
+    <div class="max-w-6xl mx-auto">
+      <div class="text-center max-w-2xl mx-auto mb-16 sm:mb-24 fade-in">
+        <p class="text-xs tracking-[0.35em] text-museumPurple font-medium mb-3">EXHIBITS</p>
+        <h2 class="font-serif font-bold text-3xl sm:text-4xl md:text-5xl text-white mb-4">三大核心展區</h2>
+        <div class="w-16 h-0.5 bg-gradient-to-r from-transparent via-museumBlue to-transparent mx-auto"></div>
+      </div>
+
+      <div class="space-y-12 sm:space-y-16">
+
+        <!-- 展品 01：無線滑鼠 -->
+        <article class="museum-card rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 fade-in">
+          <!-- 圖片區 -->
+          <div class="lg:col-span-6 relative bg-gradient-to-br from-black via-slateDark to-museumBlue/20 p-6 sm:p-10 flex items-center justify-center min-h-[280px] sm:min-h-[380px] border-b lg:border-b-0 lg:border-r border-silverMuted/10">
+            <img id="exhibit-img-1" src="assets/mouse.png" alt="無線滑鼠" class="w-full max-h-[360px] object-contain drop-shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-transform duration-500 hover:scale-105" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" style="display: none;">
+            <!-- 優雅的 SVG 佔位圖 -->
+            <div class="hidden flex-col items-center justify-center w-full h-full py-10 text-silverMuted/80" style="display: flex;">
+              <svg class="w-36 h-36 sm:w-44 sm:h-44 mb-4 drop-shadow-[0_0_20px_rgba(166,150,183,0.25)]" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="34" y="18" width="52" height="84" rx="26" stroke="#A696B7" fill="#121622"></rect>
+                <line x1="60" y1="18" x2="60" y2="54" stroke="#435593" stroke-width="2"></line>
+                <rect x="55" y="30" width="10" height="18" rx="5" fill="#435593" stroke="#E2E6EE" stroke-width="1.5"></rect>
+                <path d="M46 84 C54 90, 66 90, 74 84" stroke="#C0C6D4" stroke-opacity="0.5" stroke-linecap="round"></path>
+                <circle cx="94" cy="28" r="3" fill="#A696B7"></circle>
+                <path d="M88 22 C96 22, 100 28, 100 34" stroke="#A696B7" stroke-opacity="0.6" stroke-linecap="round"></path>
+              </svg>
+              <span class="text-xs tracking-widest text-silverMuted/70">assets/mouse.png 預覽佔位</span>
+            </div>
+            <!-- 編輯模式：更換圖片 -->
+            <button type="button" onclick="openImageModal('exhibit-img-1', '更換「無線滑鼠」圖片')" class="edit-only absolute bottom-4 right-4 px-3.5 py-1.5 rounded-lg bg-black/85 border border-museumPurple text-xs text-white hover:bg-museumBlue transition cursor-pointer">
+              🖼️ 更換圖片
+            </button>
+          </div>
+
+          <!-- 內容區 -->
+          <div class="lg:col-span-6 p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
+            <div class="flex items-baseline gap-4 mb-3">
+              <span class="font-serif font-bold text-5xl sm:text-6xl text-transparent bg-clip-text bg-gradient-to-br from-museumBlue to-museumPurple" data-editable="ex1-num" contenteditable="false">01</span>
+              <span class="text-xs tracking-[0.25em] text-silverMuted/70 uppercase">Exhibit</span>
+            </div>
+            <h3 class="font-serif font-bold text-3xl sm:text-4xl text-white mb-3" data-editable="ex1-title" contenteditable="false">無線滑鼠</h3>
+            <p class="inline-block w-fit text-xs sm:text-sm text-museumPurple bg-museumPurple/10 border border-museumPurple/25 px-3 py-1 rounded-full mb-6" data-editable="ex1-meta" contenteditable="false">年代2026｜塑膠｜</p>
+            <p class="text-silverLight/85 text-sm sm:text-base leading-[2] mb-8" data-editable="ex1-desc" contenteditable="false">無線滑鼠是使用電腦時，作為點擊電腦程式、資料以及遊玩電腦遊戲必不可少的工具，因有線在操作和收納都會比較受到限制和麻煩，經過改良後，產生的物品，在2026年，多數電腦使用者會使用較方便的無線滑鼠，另外也有業者會推出一些與當時明星或是動漫聯名的款式，以及根據手部設計的不同樣式，可以更好的兼顧舒適度，剪掉線後的滑鼠，讓人們更沒有束縛的在各個領域發光發熱。</p>
+
+            <!-- 音訊控制列 -->
+            <div class="mt-auto pt-4 border-t border-silverMuted/15 flex flex-wrap items-center gap-3">
+              <audio id="audio-ex1" src="assets/mouse-guide.wav" preload="none"></audio>
+              <button type="button" onclick="toggleAudio('audio-ex1', this)" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-museumBlue/25 hover:bg-museumBlue border border-museumBlue/60 text-silverLight text-xs sm:text-sm transition cursor-pointer">
+                <span>▶</span> <span>聆聽展品導覽</span>
+              </button>
+              <a id="link-ex1" href="assets/mouse-guide.wav" target="_blank" class="text-xs text-silverMuted hover:text-museumPurple underline underline-offset-4 transition" rel="noopener noreferrer">開啟音檔</a>
+              <button type="button" onclick="openAudioModal('audio-ex1', 'link-ex1', '無線滑鼠導覽音訊路徑')" class="edit-only px-3 py-1.5 rounded-lg bg-white/5 border border-museumPurple/50 text-xs text-museumPurple hover:bg-museumPurple/20 transition cursor-pointer">
+                ✎ 編輯音訊連結
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <!-- 展品 02：鍵盤 -->
+        <article class="museum-card rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 fade-in">
+          <!-- 內容區（桌面版靠左） -->
+          <div class="lg:col-span-6 order-2 lg:order-1 p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
+            <div class="flex items-baseline gap-4 mb-3">
+              <span class="font-serif font-bold text-5xl sm:text-6xl text-transparent bg-clip-text bg-gradient-to-br from-museumBlue to-museumPurple" data-editable="ex2-num" contenteditable="false">02</span>
+              <span class="text-xs tracking-[0.25em] text-silverMuted/70 uppercase">Exhibit</span>
+            </div>
+            <h3 class="font-serif font-bold text-3xl sm:text-4xl text-white mb-3" data-editable="ex2-title" contenteditable="false">鍵盤</h3>
+            <p class="inline-block w-fit text-xs sm:text-sm text-museumPurple bg-museumPurple/10 border border-museumPurple/25 px-3 py-1 rounded-full mb-6" data-editable="ex2-meta" contenteditable="false">年代2026｜由外殼、PCB、定位板、軸體及鍵帽構成  種類依不同構造而產生多樣化</p>
+            <p class="text-silverLight/85 text-sm sm:text-base leading-[2] mb-8" data-editable="ex2-desc" contenteditable="false">作為在網路時代與人溝通的橋樑，鍵盤已經成為2026年的人們必須要有的一個工具了，無論是實體鍵盤又或者是虛擬的鍵盤，在2026，人們在工作上、生活中使用鍵盤，從而製造出許多不同性能的鍵盤，其中磁軸鍵盤作為當時較多電競選手選用的鍵盤，也開始成為遊戲玩家們的第一選擇，除此之外，舒適度和外型依然也是當時人們在意的要點，因此為符合人體工學的鍵盤和自組鍵盤也開始推出，同時，它也紀錄了每個人們的一來一往。</p>
+
+            <!-- 音訊控制列 -->
+            <div class="mt-auto pt-4 border-t border-silverMuted/15 flex flex-wrap items-center gap-3">
+              <audio id="audio-ex2" src="assets/keyboard-guide.wav" preload="none"></audio>
+              <button type="button" onclick="toggleAudio('audio-ex2', this)" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-museumBlue/25 hover:bg-museumBlue border border-museumBlue/60 text-silverLight text-xs sm:text-sm transition cursor-pointer">
+                <span>▶</span> <span>聆聽展品導覽</span>
+              </button>
+              <a id="link-ex2" href="assets/keyboard-guide.wav" target="_blank" class="text-xs text-silverMuted hover:text-museumPurple underline underline-offset-4 transition" rel="noopener noreferrer">開啟音檔</a>
+              <button type="button" onclick="openAudioModal('audio-ex2', 'link-ex2', '鍵盤導覽音訊路徑')" class="edit-only px-3 py-1.5 rounded-lg bg-white/5 border border-museumPurple/50 text-xs text-museumPurple hover:bg-museumPurple/20 transition cursor-pointer">
+                ✎ 編輯音訊連結
+              </button>
+            </div>
+          </div>
+
+          <!-- 圖片區（桌面版靠右） -->
+          <div class="lg:col-span-6 order-1 lg:order-2 relative bg-gradient-to-br from-black via-slateDark to-museumPurple/20 p-6 sm:p-10 flex items-center justify-center min-h-[280px] sm:min-h-[380px] border-b lg:border-b-0 lg:border-l border-silverMuted/10">
+            <img id="exhibit-img-2" src="assets/keyboard.png" alt="鍵盤" class="w-full max-h-[360px] object-contain drop-shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-transform duration-500 hover:scale-105" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" style="display: none;">
+            <!-- 優雅的 SVG 佔位圖 -->
+            <div class="hidden flex-col items-center justify-center w-full h-full py-10 text-silverMuted/80" style="display: flex;">
+              <svg class="w-44 h-36 sm:w-52 sm:h-40 mb-4 drop-shadow-[0_0_20px_rgba(67,85,147,0.35)]" viewBox="0 0 160 90" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="10" y="18" width="140" height="58" rx="10" stroke="#A696B7" fill="#121622"></rect>
+                <rect x="20" y="28" width="14" height="10" rx="2" fill="#435593" stroke="#E2E6EE" stroke-width="1"></rect>
+                <rect x="38" y="28" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="56" y="28" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="74" y="28" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="92" y="28" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="110" y="28" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="128" y="28" width="14" height="10" rx="2" fill="#A696B7" fill-opacity="0.5" stroke="#E2E6EE" stroke-width="1"></rect>
+                <rect x="20" y="42" width="22" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="46" y="42" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="64" y="42" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="82" y="42" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="100" y="42" width="14" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="118" y="42" width="24" height="10" rx="2" fill="#435593" stroke="#E2E6EE" stroke-width="1"></rect>
+                <rect x="20" y="56" width="24" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+                <rect x="48" y="56" width="60" height="10" rx="2" fill="#435593" fill-opacity="0.6" stroke="#A696B7" stroke-width="1.2"></rect>
+                <rect x="112" y="56" width="30" height="10" rx="2" fill="#1e2538" stroke="#C0C6D4" stroke-width="1"></rect>
+              </svg>
+              <span class="text-xs tracking-widest text-silverMuted/70">assets/keyboard.png 預覽佔位</span>
+            </div>
+            <!-- 編輯模式：更換圖片 -->
+            <button type="button" onclick="openImageModal('exhibit-img-2', '更換「鍵盤」圖片')" class="edit-only absolute bottom-4 right-4 px-3.5 py-1.5 rounded-lg bg-black/85 border border-museumPurple text-xs text-white hover:bg-museumBlue transition cursor-pointer">
+              🖼️ 更換圖片
+            </button>
+          </div>
+        </article>
+
+        <!-- 展品 03：電腦顯示器 -->
+        <article class="museum-card rounded-3xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 fade-in visible">
+          <!-- 圖片區 -->
+          <div class="lg:col-span-6 relative bg-gradient-to-br from-black via-slateDark to-museumBlue/20 p-6 sm:p-10 flex items-center justify-center min-h-[280px] sm:min-h-[380px] border-b lg:border-b-0 lg:border-r border-silverMuted/10">
+            <img id="exhibit-img-3" src="assets/monitor.png" alt="電腦顯示器" class="w-full max-h-[360px] object-contain drop-shadow-[0_12px_30px_rgba(0,0,0,0.6)] transition-transform duration-500 hover:scale-105" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" style="display: none;">
+            <!-- 優雅的 SVG 佔位圖 -->
+            <div class="hidden flex-col items-center justify-center w-full h-full py-10 text-silverMuted/80" style="display: flex;">
+              <svg class="w-44 h-36 sm:w-52 sm:h-40 mb-4 drop-shadow-[0_0_20px_rgba(166,150,183,0.28)]" viewBox="0 0 160 110" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="16" y="14" width="128" height="72" rx="8" stroke="#A696B7" fill="#121622"></rect>
+                <rect x="23" y="21" width="114" height="58" rx="4" fill="#0b0d14" stroke="#435593" stroke-width="1.5"></rect>
+                <path d="M23 64 L54 44 L80 58 L108 36 L137 54 L137 79 L23 79 Z" fill="#435593" fill-opacity="0.35"></path>
+                <text x="80" y="45" text-anchor="middle" fill="#E2E6EE" font-size="11" font-family="sans-serif" letter-spacing="2" stroke="none">240Hz</text>
+                <rect x="70" y="86" width="20" height="10" fill="#435593" stroke="#C0C6D4" stroke-width="1"></rect>
+                <path d="M52 98 L108 98" stroke="#A696B7" stroke-width="3" stroke-linecap="round"></path>
+              </svg>
+              <span class="text-xs tracking-widest text-silverMuted/70">assets/monitor.png 預覽佔位</span>
+            </div>
+            <!-- 編輯模式：更換圖片 -->
+            <button type="button" onclick="openImageModal('exhibit-img-3', '更換「電腦顯示器」圖片')" class="edit-only absolute bottom-4 right-4 px-3.5 py-1.5 rounded-lg bg-black/85 border border-museumPurple text-xs text-white hover:bg-museumBlue transition cursor-pointer">
+              🖼️ 更換圖片
+            </button>
+          </div>
+
+          <!-- 內容區 -->
+          <div class="lg:col-span-6 p-7 sm:p-10 lg:p-12 flex flex-col justify-center">
+            <div class="flex items-baseline gap-4 mb-3">
+              <span class="font-serif font-bold text-5xl sm:text-6xl text-transparent bg-clip-text bg-gradient-to-br from-museumBlue to-museumPurple" data-editable="ex3-num" contenteditable="false">03</span>
+              <span class="text-xs tracking-[0.25em] text-silverMuted/70 uppercase">Exhibit</span>
+            </div>
+            <h3 class="font-serif font-bold text-3xl sm:text-4xl text-white mb-3" data-editable="ex3-title" contenteditable="false">電腦顯示器</h3>
+            <p class="inline-block w-fit text-xs sm:text-sm text-museumPurple bg-museumPurple/10 border border-museumPurple/25 px-3 py-1 rounded-full mb-6" data-editable="ex3-meta" contenteditable="false">年代2026年 兩片玻璃基板中間夾著一層液晶 尺寸很多</p>
+            <p class="text-silverLight/85 text-sm sm:text-base leading-[2] mb-8" data-editable="ex3-desc" contenteditable="false">在2026年，240Hz 螢幕已成為高效能電競設備的代表之一，相較於傳統螢幕，它每秒能更新240次畫面，讓遊戲中的動作更加流暢，減少畫面延遲與殘影，提升使用者的操作體驗，無論是在遊戲或是日常使用上都大大增加了使用者的觀感，除此之外，現在的螢幕大多都有增加對眼睛的保護，在使用上也更加安心，電腦顯示器讓我們閱覽了更多不一樣的世界。</p>
+
+            <!-- 音訊控制列 -->
+            <div class="mt-auto pt-4 border-t border-silverMuted/15 flex flex-wrap items-center gap-3">
+              <audio id="audio-ex3" src="assets/monitor-guide.wav" preload="none"></audio>
+              <button type="button" onclick="toggleAudio('audio-ex3', this)" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-museumBlue/25 hover:bg-museumBlue border border-museumBlue/60 text-silverLight text-xs sm:text-sm transition cursor-pointer">
+                <span>▶</span> <span>聆聽展品導覽</span>
+              </button>
+              <a id="link-ex3" href="assets/monitor-guide.wav" target="_blank" class="text-xs text-silverMuted hover:text-museumPurple underline underline-offset-4 transition" rel="noopener noreferrer">開啟音檔</a>
+              <button type="button" onclick="openAudioModal('audio-ex3', 'link-ex3', '電腦顯示器導覽音訊路徑')" class="edit-only px-3 py-1.5 rounded-lg bg-white/5 border border-museumPurple/50 text-xs text-museumPurple hover:bg-museumPurple/20 transition cursor-pointer">
+                ✎ 編輯音訊連結
+              </button>
+            </div>
+          </div>
+        </article>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. 語音導覽（AUDIO GUIDE） -->
+  <section id="audio" class="py-24 sm:py-32 px-4 sm:px-6 lg:px-10 bg-black border-t border-silverMuted/10 relative overflow-hidden">
+    <div class="absolute inset-0 bg-[radial-gradient(circle_at_25%_50%,rgba(67,85,147,0.18),transparent_55%)] pointer-events-none"></div>
+    <div class="max-w-5xl mx-auto relative z-10 fade-in visible">
+      <div class="museum-card rounded-3xl p-8 sm:p-12 lg:p-14 grid grid-cols-1 md:grid-cols-12 gap-8 sm:gap-12 items-center">
+        <!-- 耳機圖示圓徽 -->
+        <div class="md:col-span-4 flex justify-center">
+          <div class="w-36 h-36 sm:w-44 sm:h-44 rounded-full border border-museumPurple/50 bg-gradient-to-br from-museumBlue/25 to-museumPurple/10 flex flex-col items-center justify-center shadow-[0_0_40px_rgba(166,150,183,0.18)]">
+            <span class="text-5xl sm:text-6xl text-museumPurple mb-1">♫</span>
+            <span class="text-[10px] tracking-[0.25em] text-silverMuted">AUDIO GUIDE</span>
+          </div>
+        </div>
+
+        <!-- 文字與音訊播放器 -->
+        <div class="md:col-span-8 text-center md:text-left">
+          <p class="text-xs tracking-[0.35em] text-museumPurple font-medium mb-3" data-editable="audio-label" contenteditable="false">AUDIO GUIDE</p>
+          <h2 class="font-serif font-bold text-3xl sm:text-4xl text-white mb-5" data-editable="audio-title" contenteditable="false">語音導覽</h2>
+          <p class="text-silverLight/85 text-sm sm:text-base leading-[2] mb-8" data-editable="audio-copy" contenteditable="false">歡迎來到「cyberlife」展覽，我是本次展覽的策展人。2026年，科技產品已深深融入人們的生活。本展以當時常用的滑鼠、鍵盤及螢幕為主角，帶各位了解這些設備如何提升體驗、改變娛樂方式，並見證科技與日常生活的浪漫。</p>
+
+          <div class="flex flex-wrap items-center justify-center md:justify-start gap-3">
+            <audio id="audio-main" src="assets/entrance-guide.mp3" preload="none"></audio>
+            <button type="button" onclick="toggleAudio('audio-main', this)" class="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-museumBlue hover:bg-blue-600 text-white text-sm font-medium transition shadow-lg shadow-museumBlue/30 cursor-pointer">
+              <span>▶</span> <span>聆聽入口導覽</span>
+            </button>
+            <a id="link-main" href="assets/entrance-guide.mp3" target="_blank" class="px-4 py-3 rounded-xl border border-silverMuted/25 hover:border-museumPurple text-xs sm:text-sm text-silverLight transition" rel="noopener noreferrer">
+              開啟音檔
+            </a>
+            <button type="button" onclick="openAudioModal('audio-main', 'link-main', '入口導覽音訊路徑')" class="edit-only px-3.5 py-2.5 rounded-xl bg-white/5 border border-museumPurple/60 text-xs sm:text-sm text-museumPurple hover:bg-museumPurple/20 transition cursor-pointer">
+              ✎ 編輯音訊連結
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 數據牆及資料來源（DATA WALL） -->
+  <section id="data" class="py-24 sm:py-32 px-4 sm:px-6 lg:px-10 tech-grid border-t border-silverMuted/10">
+    <div class="max-w-5xl mx-auto fade-in visible">
+      <div class="mb-10">
+        <p class="text-xs tracking-[0.35em] text-museumPurple font-medium mb-3" data-editable="data-label" contenteditable="false">DATA WALL</p>
+        <h2 class="font-serif font-bold text-3xl sm:text-4xl md:text-5xl text-white" data-editable="data-title" contenteditable="false">數據牆</h2>
+      </div>
+
+      <!-- 大數據重點卡片 -->
+      <div class="museum-card rounded-3xl p-8 sm:p-10 mb-8 flex flex-col sm:flex-row sm:items-center gap-6">
+        <p class="font-serif font-extrabold text-6xl sm:text-7xl lg:text-8xl text-transparent bg-clip-text bg-gradient-to-r from-museumBlue via-museumPurple to-silverLight leading-none shrink-0" data-editable="big-number" contenteditable="false">+21%</p>
+        <div class="sm:border-l sm:border-silverMuted/20 sm:pl-8">
+          <p class="text-lg sm:text-xl text-white font-medium mb-1" data-editable="big-caption" contenteditable="false">2024 → 2026，全球電競周邊市場規模預估成長</p>
+          <p class="text-xs sm:text-sm text-silverMuted">市場規模數據由 62 億美元成長至預估 75 億美元</p>
+        </div>
+      </div>
+
+      <!-- Chart.js 圖表卡片 -->
+      <div class="museum-card rounded-3xl p-6 sm:p-10 mb-8">
+        <div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+          <h3 id="chart-heading" class="font-serif font-bold text-xl sm:text-2xl text-white" data-editable="chart-title" contenteditable="false">全球電競周邊市場規模（十億美元）</h3>
+          <span class="text-xs px-3 py-1 rounded-full bg-museumBlue/25 border border-museumBlue/50 text-silverLight">單位：<span id="chart-unit-badge">十億美元</span></span>
+        </div>
+
+        <!-- 編輯模式：動態圖表數據面板 -->
+        <div class="edit-only-block mb-6 p-5 rounded-2xl bg-black/60 border border-museumPurple/50">
+          <h4 class="text-sm font-semibold text-museumPurple mb-4">📊 編輯圖表數據</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
+            <div>
+              <label class="block text-xs text-silverMuted mb-1">圖表標題</label>
+              <input id="input-chart-title" type="text" class="w-full px-3 py-2 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+            </div>
+            <div>
+              <label class="block text-xs text-silverMuted mb-1">數值單位</label>
+              <input id="input-chart-unit" type="text" class="w-full px-3 py-2 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+            </div>
+          </div>
+          <div id="chart-rows-container" class="space-y-2 mb-4"><div class="flex items-center gap-2 chart-data-row">
+        <input type="text" value="2024" placeholder="年份/標籤" class="chart-label-in flex-1 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <input type="number" step="0.1" value="6.2" placeholder="數值" class="chart-val-in w-28 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <button type="button" onclick="this.parentElement.remove()" class="px-2.5 py-1.5 rounded-lg text-xs text-red-300 hover:bg-red-500/20 transition cursor-pointer">✕</button>
+      </div><div class="flex items-center gap-2 chart-data-row">
+        <input type="text" value="2026（預估）" placeholder="年份/標籤" class="chart-label-in flex-1 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <input type="number" step="0.1" value="7.5" placeholder="數值" class="chart-val-in w-28 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <button type="button" onclick="this.parentElement.remove()" class="px-2.5 py-1.5 rounded-lg text-xs text-red-300 hover:bg-red-500/20 transition cursor-pointer">✕</button>
+      </div></div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" onclick="addChartRow()" class="px-3 py-1.5 rounded-lg border border-silverMuted/30 text-xs text-silverLight hover:bg-white/10 transition cursor-pointer">+ 新增資料列</button>
+            <button type="button" onclick="applyChartData()" class="px-4 py-1.5 rounded-lg bg-museumBlue hover:bg-blue-600 text-xs text-white font-medium transition cursor-pointer">套用更新圖表</button>
+          </div>
+        </div>
+
+        <!-- 圖表容器 -->
+        <div class="relative w-full h-[280px] sm:h-[320px]">
+          <canvas id="marketChart" width="810" height="320" style="display: block; box-sizing: border-box; height: 320px; width: 810px;"></canvas>
+        </div>
+      </div>
+
+      <!-- 資料來源 -->
+      <div class="p-6 rounded-2xl border border-silverMuted/15 bg-black/40 text-xs sm:text-sm text-silverMuted leading-relaxed" data-editable="data-source" contenteditable="false">
+        單位：十億美元<br>
+        資料來源：<a href="https://www.grandviewresearch.com/industry-analysis/gaming-peripherals-market" target="_blank" rel="noopener" class="text-museumPurple hover:text-white underline underline-offset-4 transition">Grand View Research，Gaming Peripheral Market (2025–2030)</a>。2024 年市場規模為 62 億美元，2026 年為預估值 75 億美元。<br>
+        補充資料：<a href="https://omdia.tech.informa.com/pr/2026/may/desktop-monitor-shipments-reach-133point4-million-units-in-2025-as-gaming-monitors-fuel-recovery" target="_blank" rel="noopener" class="text-museumPurple hover:text-white underline underline-offset-4 transition">Omdia，Desktop monitor shipments reach 133.4 million units in 2025 as gaming monitors fuel recovery</a>：全球電競螢幕出貨量 2025 年為 4,100 萬台，2026 年預估為 4,300 萬台。
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. 頁尾（Footer） -->
+  <footer class="bg-black border-t border-silverMuted/15 py-14 px-6 sm:px-10">
+    <div class="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between items-start sm:items-end gap-6">
+      <div>
+        <strong class="font-serif font-bold text-3xl text-white tracking-wide" data-editable="footer-title" contenteditable="false">Cyber life</strong>
+        <p class="text-xs tracking-[0.25em] text-silverMuted/70 mt-1">舊時代的科技浪漫</p>
+      </div>
+      <p class="text-sm text-museumPurple" data-editable="footer-curator" contenteditable="false">2075 年策展人　曾梓晴</p>
+    </div>
+  </footer>
+
+  <!-- 圖片更換彈跳視窗 -->
+  <div id="image-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm items-center justify-center p-4">
+    <div class="museum-card rounded-2xl w-full max-w-md p-6 border border-museumPurple/50">
+      <h3 id="image-modal-title" class="font-serif font-bold text-xl text-white mb-4">更換圖片</h3>
+      <div class="space-y-4">
+        <div>
+          <label class="block text-xs text-silverMuted mb-1.5">方式一：從電腦上傳圖片（即時轉碼預覽）</label>
+          <input id="image-file-input" type="file" accept="image/*" class="w-full text-xs text-silverLight file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-museumBlue file:text-white hover:file:bg-blue-600 cursor-pointer">
+        </div>
+        <div class="text-center text-xs text-silverMuted/60">— 或 —</div>
+        <div>
+          <label class="block text-xs text-silverMuted mb-1.5">方式二：輸入圖片網址或相對路徑</label>
+          <input id="image-url-input" type="text" placeholder="例如：assets/mouse.png 或 https://..." class="w-full px-3.5 py-2.5 rounded-lg bg-black/60 border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        </div>
+      </div>
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('image-modal')" class="px-4 py-2 rounded-lg border border-silverMuted/30 text-sm text-silverLight hover:bg-white/10 transition cursor-pointer">取消</button>
+        <button type="button" onclick="confirmImageChange()" class="px-4 py-2 rounded-lg bg-museumBlue hover:bg-blue-600 text-sm text-white font-medium transition cursor-pointer">確定更換</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 音訊連結編輯視窗 -->
+  <div id="audio-modal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm items-center justify-center p-4 hidden">
+    <div class="museum-card rounded-2xl w-full max-w-md p-6 border border-museumPurple/50">
+      <h3 id="audio-modal-title" class="font-serif font-bold text-xl text-white mb-4">入口導覽音訊路徑</h3>
+      <div>
+        <label class="block text-xs text-silverMuted mb-1.5">音檔路徑或網址（.wav / .mp3）</label>
+        <input id="audio-url-input" type="text" placeholder="例如：assets/mouse-guide.wav" class="w-full px-3.5 py-2.5 rounded-lg bg-black/60 border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+      </div>
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" onclick="closeModal('audio-modal')" class="px-4 py-2 rounded-lg border border-silverMuted/30 text-sm text-silverLight hover:bg-white/10 transition cursor-pointer">取消</button>
+        <button type="button" onclick="confirmAudioChange()" class="px-4 py-2 rounded-lg bg-museumBlue hover:bg-blue-600 text-sm text-white font-medium transition cursor-pointer">儲存連結</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 訊息提示 Toast（取代 alert） -->
+  <div id="toast" class="fixed top-24 right-5 z-50 px-5 py-3 rounded-xl bg-cosmos/95 border border-museumPurple/70 text-white text-sm shadow-2xl backdrop-blur-md hidden">找不到本機音檔，請確認 assets 資料夾或於編輯模式更新連結</div>
+
+  <script>
+    // =========================================================
+    // 1. 狀態與預設圖表資料
+    // =========================================================
+    const STORAGE_KEY = 'cyber_life_museum_state_v1';
+    let isEditing = false;
+    let activeImageId = null;
+    let activeAudioId = null;
+    let activeAudioLinkId = null;
+    let chartInstance = null;
+
+    let chartConfig = {
+      title: '全球電競周邊市場規模（十億美元）',
+      unit: '十億美元',
+      labels: ['2024', '2026（預估）'],
+      values: [6.2, 7.5]
+    };
+
+    // =========================================================
+    // 2. 導覽列捲動與淡入動畫
+    // =========================================================
+    const navbar = document.getElementById('navbar');
+    window.addEventListener('scroll', () => {
+      if (window.scrollY > 36) {
+        navbar.classList.add('bg-black/85', 'backdrop-blur-xl', 'border-silverMuted/15');
+        navbar.classList.remove('border-transparent');
+      } else {
+        navbar.classList.remove('bg-black/85', 'backdrop-blur-xl', 'border-silverMuted/15');
+        navbar.classList.add('border-transparent');
+      }
+    }, { passive: true });
+
+    const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    mobileMenuBtn.addEventListener('click', () => mobileMenu.classList.toggle('hidden'));
+    mobileMenu.querySelectorAll('a').forEach(a => {
+      a.addEventListener('click', () => mobileMenu.classList.add('hidden'));
+    });
+
+    const io = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.1 });
+    document.querySelectorAll('.fade-in').forEach(el => io.observe(el));
+
+    // =========================================================
+    // 3. Toast 訊息提示（不使用 alert）
+    // =========================================================
+    let toastTimer = null;
+    function showToast(msg) {
+      const toast = document.getElementById('toast');
+      toast.textContent = msg;
+      toast.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.add('hidden'), 2800);
+    }
+
+    // =========================================================
+    // 4. Chart.js 圖表初始化與重繪
+    // =========================================================
+    function renderChart() {
+      const canvas = document.getElementById('marketChart');
+      if (!canvas || !window.Chart) return;
+      if (chartInstance) chartInstance.destroy();
+
+      document.getElementById('chart-heading').textContent = chartConfig.title;
+      document.getElementById('chart-unit-badge').textContent = chartConfig.unit;
+
+      const ctx = canvas.getContext('2d');
+      const gradient = ctx.createLinearGradient(0, 0, 0, 300);
+      gradient.addColorStop(0, '#A696B7');
+      gradient.addColorStop(0.5, '#435593');
+      gradient.addColorStop(1, 'rgba(67, 85, 147, 0.35)');
+
+      chartInstance = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: chartConfig.labels,
+          datasets: [{
+            data: chartConfig.values,
+            backgroundColor: gradient,
+            borderColor: '#C0C6D4',
+            borderWidth: 1,
+            borderRadius: 10,
+            barPercentage: 0.48
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              backgroundColor: 'rgba(11, 13, 20, 0.95)',
+              titleColor: '#A696B7',
+              bodyColor: '#E2E6EE',
+              borderColor: 'rgba(166, 150, 183, 0.4)',
+              borderWidth: 1,
+              callbacks: {
+                label: (c) => `${c.raw} ${chartConfig.unit}`
+              }
+            }
+          },
+          scales: {
+            y: {
+              beginAtZero: true,
+              grid: { color: 'rgba(192, 198, 212, 0.1)' },
+              ticks: { color: '#C0C6D4' },
+              title: { display: true, text: chartConfig.unit, color: '#A696B7' }
+            },
+            x: {
+              grid: { display: false },
+              ticks: { color: '#E2E6EE', font: { size: 13 } }
+            }
+          }
+        },
+        plugins: [{
+          id: 'barValues',
+          afterDatasetsDraw(chart) {
+            const { ctx } = chart;
+            ctx.save();
+            ctx.fillStyle = '#E2E6EE';
+            ctx.font = '600 13px "Noto Sans TC"';
+            ctx.textAlign = 'center';
+            chart.getDatasetMeta(0).data.forEach((bar, i) => {
+              ctx.fillText(chart.data.datasets[0].data[i], bar.x, bar.y - 10);
+            });
+            ctx.restore();
+          }
+        }]
+      });
+    }
+
+    function populateChartEditor() {
+      document.getElementById('input-chart-title').value = chartConfig.title;
+      document.getElementById('input-chart-unit').value = chartConfig.unit;
+      const container = document.getElementById('chart-rows-container');
+      container.innerHTML = '';
+      chartConfig.labels.forEach((label, idx) => {
+        appendChartRowElement(label, chartConfig.values[idx]);
+      });
+    }
+
+    function appendChartRowElement(label = '', value = 0) {
+      const container = document.getElementById('chart-rows-container');
+      const row = document.createElement('div');
+      row.className = 'flex items-center gap-2 chart-data-row';
+      row.innerHTML = `
+        <input type="text" value="${label}" placeholder="年份/標籤" class="chart-label-in flex-1 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <input type="number" step="0.1" value="${value}" placeholder="數值" class="chart-val-in w-28 px-3 py-1.5 rounded-lg bg-slateDark border border-silverMuted/30 text-sm text-white focus:outline-none focus:border-museumPurple">
+        <button type="button" onclick="this.parentElement.remove()" class="px-2.5 py-1.5 rounded-lg text-xs text-red-300 hover:bg-red-500/20 transition cursor-pointer">✕</button>
+      `;
+      container.appendChild(row);
+    }
+
+    function addChartRow() {
+      appendChartRowElement('新項目', 0);
+    }
+
+    function applyChartData() {
+      const labels = [];
+      const values = [];
+      document.querySelectorAll('.chart-data-row').forEach(row => {
+        const l = row.querySelector('.chart-label-in').value.trim();
+        const v = parseFloat(row.querySelector('.chart-val-in').value);
+        if (l && !isNaN(v)) {
+          labels.push(l);
+          values.push(v);
+        }
+      });
+      if (labels.length === 0) {
+        showToast('請至少保留一筆有效的圖表資料');
+        return;
+      }
+      chartConfig.title = document.getElementById('input-chart-title').value.trim() || chartConfig.title;
+      chartConfig.unit = document.getElementById('input-chart-unit').value.trim() || chartConfig.unit;
+      chartConfig.labels = labels;
+      chartConfig.values = values;
+      renderChart();
+      showToast('圖表已更新');
+    }
+
+    // =========================================================
+    // 5. 音訊播放控制
+    // =========================================================
+    function toggleAudio(audioId, btn) {
+      const audio = document.getElementById(audioId);
+      if (!audio) return;
+      if (audio.paused) {
+        // 先暫停其他播放中的音檔
+        document.querySelectorAll('audio').forEach(a => { if (a !== audio) a.pause(); });
+        audio.play().then(() => {
+          btn.querySelector('span:first-child').textContent = '⏸';
+        }).catch(() => {
+          showToast('音訊無法播放，請確認網站與 assets 資料夾完整放在一起，或檢查音檔格式。');
+        });
+      } else {
+        audio.pause();
+        btn.querySelector('span:first-child').textContent = '▶';
+      }
+      audio.onended = () => { btn.querySelector('span:first-child').textContent = '▶'; };
+    }
+
+    // =========================================================
+    // 6. 編輯模式切換與 Modal 控制
+    // =========================================================
+    const toggleEditBtn = document.getElementById('toggle-edit-btn');
+    toggleEditBtn.addEventListener('click', () => {
+      isEditing = !isEditing;
+      document.body.classList.toggle('editing', isEditing);
+      document.querySelectorAll('[data-editable]').forEach(el => {
+        el.contentEditable = isEditing ? 'true' : 'false';
+      });
+      document.getElementById('edit-btn-icon').textContent = isEditing ? '👁️' : '✏️';
+      document.getElementById('edit-btn-text').textContent = isEditing ? '瀏覽模式' : '編輯模式';
+      if (isEditing) {
+        populateChartEditor();
+        showToast('已開啟編輯模式，點擊文字或按鈕即可修改');
+      } else {
+        showToast('已切換回瀏覽模式');
+      }
+    });
+
+    function openImageModal(imgId, title) {
+      activeImageId = imgId;
+      document.getElementById('image-modal-title').textContent = title;
+      const img = document.getElementById(imgId);
+      document.getElementById('image-url-input').value = img ? img.getAttribute('src') : '';
+      document.getElementById('image-file-input').value = '';
+      const modal = document.getElementById('image-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function openAudioModal(audioId, linkId, title) {
+      activeAudioId = audioId;
+      activeAudioLinkId = linkId;
+      document.getElementById('audio-modal-title').textContent = title;
+      const audio = document.getElementById(audioId);
+      document.getElementById('audio-url-input').value = audio ? audio.getAttribute('src') : '';
+      const modal = document.getElementById('audio-modal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeModal(id) {
+      const modal = document.getElementById(id);
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function applyNewImage(src) {
+      if (!activeImageId || !src) return;
+      const img = document.getElementById(activeImageId);
+      img.src = src;
+      img.style.display = '';
+      img.style.opacity = activeImageId === 'hero-bg-img' ? '0.45' : '1';
+      if (img.nextElementSibling && activeImageId !== 'hero-bg-img') {
+        img.nextElementSibling.style.display = 'none';
+      }
+      closeModal('image-modal');
+      showToast('圖片已更新');
+    }
+
+    function confirmImageChange() {
+      const fileInput = document.getElementById('image-file-input');
+      const urlInput = document.getElementById('image-url-input').value.trim();
+      if (fileInput.files && fileInput.files[0]) {
+        const reader = new FileReader();
+        reader.onload = e => applyNewImage(e.target.result);
+        reader.readAsDataURL(fileInput.files[0]);
+      } else if (urlInput) {
+        applyNewImage(urlInput);
+      } else {
+        closeModal('image-modal');
+      }
+    }
+
+    function confirmAudioChange() {
+      const newUrl = document.getElementById('audio-url-input').value.trim();
+      if (!newUrl) return;
+      document.getElementById(activeAudioId).setAttribute('src', newUrl);
+      document.getElementById(activeAudioLinkId).setAttribute('href', newUrl);
+      closeModal('audio-modal');
+      showToast('音訊連結已更新');
+    }
+
+    // =========================================================
+    // 7. 儲存至 localStorage、重置與匯出 HTML
+    // =========================================================
+    function saveState() {
+      try {
+        const textData = {};
+        document.querySelectorAll('[data-editable]').forEach(el => {
+          textData[el.dataset.editable] = el.innerHTML;
+        });
+        const images = {};
+        ['hero-bg-img', 'exhibit-img-1', 'exhibit-img-2', 'exhibit-img-3'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) images[id] = el.getAttribute('src');
+        });
+        const audios = {};
+        ['audio-ex1', 'audio-ex2', 'audio-ex3', 'audio-main'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el) audios[id] = el.getAttribute('src');
+        });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ textData, images, audios, chartConfig }));
+        showToast('💾 已儲存變更至瀏覽器');
+      } catch (e) {
+        showToast('儲存失敗（可能圖片檔案過大超過瀏覽器容量限制）');
+      }
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return;
+        const state = JSON.parse(raw);
+        if (state.textData) {
+          Object.entries(state.textData).forEach(([key, html]) => {
+            const el = document.querySelector(`[data-editable="${key}"]`);
+            if (el) el.innerHTML = html;
+          });
+        }
+        if (state.images) {
+          Object.entries(state.images).forEach(([id, src]) => {
+            const el = document.getElementById(id);
+            if (el && src) el.src = src;
+          });
+        }
+        if (state.audios) {
+          Object.entries(state.audios).forEach(([id, src]) => {
+            // 舊版儲存的 Google Drive 連結可能無法直接供 audio 播放；
+            // 保留使用者自訂的其他連結，但不覆蓋本包內建的 assets 音檔。
+            if (!src || /drive\\.google\\.com/i.test(src)) return;
+            const el = document.getElementById(id);
+            if (el) el.setAttribute('src', src);
+            const linkId = id.replace('audio-', 'link-');
+            const linkEl = document.getElementById(linkId);
+            if (linkEl) linkEl.setAttribute('href', src);
+          });
+        }
+        if (state.chartConfig) {
+          chartConfig = state.chartConfig;
+        }
+      } catch (e) {
+        console.warn('無法讀取本機儲存狀態', e);
+      }
+    }
+
+    document.getElementById('save-btn').addEventListener('click', saveState);
+
+    document.getElementById('reset-btn').addEventListener('click', () => {
+      localStorage.removeItem(STORAGE_KEY);
+      location.reload();
+    });
+
+    document.getElementById('export-btn').addEventListener('click', () => {
+      // 暫時關閉編輯模式再匯出乾淨的 HTML
+      const wasEditing = document.body.classList.contains('editing');
+      if (wasEditing) {
+        document.body.classList.remove('editing');
+        document.querySelectorAll('[data-editable]').forEach(el => el.contentEditable = 'false');
+      }
+      const htmlContent = '<!doctype html>\n' + document.documentElement.outerHTML;
+      const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cyber-life-exhibition.html';
+      a.click();
+      URL.revokeObjectURL(url);
+      if (wasEditing) {
+        document.body.classList.add('editing');
+        document.querySelectorAll('[data-editable]').forEach(el => el.contentEditable = 'true');
+      }
+      showToast('⬇ 已匯出更新後的 HTML 檔案');
+    });
+
+    // 初始化載入
+    loadState();
+    renderChart();
+  </script>
+
+</body></html>
